@@ -1005,3 +1005,153 @@ ipcMain.handle('save-gc-credentials', async (event, credentialsPath) => {
   }
 });
 
+// Run benchmark test
+ipcMain.handle('run-benchmark', async (event, options) => {
+  return new Promise((resolve, reject) => {
+    const benchmarkScript = `
+import time
+import json
+import sys
+import os
+import tempfile
+import numpy as np
+
+def run_benchmark(model_name='base'):
+    results = {
+        'success': False,
+        'audio_duration': 0,
+        'processing_time': 0,
+        'rtf': 0,
+        'model': model_name,
+        'error': None
+    }
+    
+    try:
+        # Send progress update
+        print(json.dumps({'status': 'Generating test audio...', 'progress': 10}), flush=True)
+        
+        # Generate a 10-second test audio file with speech-like frequencies
+        sample_rate = 16000
+        duration = 10  # seconds
+        t = np.linspace(0, duration, int(sample_rate * duration), dtype=np.float32)
+        
+        # Create a more complex audio signal that simulates speech patterns
+        # Multiple frequencies to simulate speech formants
+        audio = np.zeros_like(t)
+        frequencies = [150, 300, 500, 800, 1200, 2000, 3000]
+        for i, freq in enumerate(frequencies):
+            # Add amplitude modulation to simulate speech rhythm
+            modulation = 0.5 + 0.5 * np.sin(2 * np.pi * (2 + i * 0.3) * t)
+            audio += modulation * np.sin(2 * np.pi * freq * t) / (i + 1)
+        
+        # Normalize
+        audio = audio / np.max(np.abs(audio)) * 0.8
+        
+        # Add some noise for realism
+        audio += np.random.randn(len(audio)).astype(np.float32) * 0.02
+        
+        results['audio_duration'] = duration
+        
+        print(json.dumps({'status': 'Loading Whisper model...', 'progress': 30}), flush=True)
+        
+        # Load whisper model
+        import whisper
+        model = whisper.load_model(model_name)
+        
+        print(json.dumps({'status': 'Running transcription benchmark...', 'progress': 50}), flush=True)
+        
+        # Run transcription and measure time
+        start_time = time.time()
+        result = model.transcribe(audio, fp16=False)
+        end_time = time.time()
+        
+        processing_time = end_time - start_time
+        rtf = processing_time / duration  # Real-Time Factor
+        
+        results['processing_time'] = round(processing_time, 2)
+        results['rtf'] = round(rtf, 3)
+        results['success'] = True
+        
+        print(json.dumps({'status': 'Benchmark complete!', 'progress': 100}), flush=True)
+        
+    except ImportError as e:
+        results['error'] = f'Missing dependency: {str(e)}. Please ensure whisper is installed.'
+    except Exception as e:
+        results['error'] = str(e)
+    
+    return results
+
+if __name__ == '__main__':
+    model = sys.argv[1] if len(sys.argv) > 1 else 'base'
+    results = run_benchmark(model)
+    print('BENCHMARK_RESULT:' + json.dumps(results), flush=True)
+`;
+
+    const model = options.model || 'base';
+    const pythonProcess = spawn('python3', ['-c', benchmarkScript, model], {
+      cwd: path.join(__dirname, '..'),
+      detached: false
+    });
+
+    let stdout = '';
+    let stderr = '';
+
+    pythonProcess.stdout.on('data', (data) => {
+      const output = data.toString();
+      stdout += output;
+      
+      // Parse progress updates
+      const lines = output.split('\n');
+      for (const line of lines) {
+        if (line.trim() && !line.includes('BENCHMARK_RESULT:')) {
+          try {
+            const progress = JSON.parse(line.trim());
+            if (progress.status) {
+              event.sender.send('benchmark-progress', progress);
+            }
+          } catch (e) {
+            // Not a JSON line, ignore
+          }
+        }
+      }
+    });
+
+    pythonProcess.stderr.on('data', (data) => {
+      stderr += data.toString();
+    });
+
+    pythonProcess.on('close', (code) => {
+      // Extract the benchmark result from stdout
+      const resultMatch = stdout.match(/BENCHMARK_RESULT:(.+)/);
+      if (resultMatch) {
+        try {
+          const results = JSON.parse(resultMatch[1]);
+          resolve(results);
+        } catch (e) {
+          resolve({
+            success: false,
+            error: 'Failed to parse benchmark results'
+          });
+        }
+      } else if (code !== 0) {
+        resolve({
+          success: false,
+          error: stderr || 'Benchmark failed with exit code ' + code
+        });
+      } else {
+        resolve({
+          success: false,
+          error: 'No benchmark results received'
+        });
+      }
+    });
+
+    pythonProcess.on('error', (error) => {
+      resolve({
+        success: false,
+        error: error.message
+      });
+    });
+  });
+});
+

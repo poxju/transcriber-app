@@ -1722,6 +1722,33 @@ if (elements.settingsBtn && elements.settingsModal) {
       await loadSettingsInfo();
     });
   }
+  
+  // Tab switching functionality
+  const settingsTabs = document.querySelectorAll('.settings-tab');
+  const settingsTabContents = document.querySelectorAll('.settings-tab-content');
+  
+  settingsTabs.forEach(tab => {
+    tab.addEventListener('click', () => {
+      const targetTab = tab.dataset.tab;
+      
+      // Update tab buttons
+      settingsTabs.forEach(t => {
+        t.classList.remove('active', 'border-primary', 'text-primary');
+        t.classList.add('border-transparent', 'text-gray-500', 'dark:text-gray-400');
+      });
+      tab.classList.add('active', 'border-primary', 'text-primary');
+      tab.classList.remove('border-transparent', 'text-gray-500', 'dark:text-gray-400');
+      
+      // Update tab content
+      settingsTabContents.forEach(content => {
+        content.classList.add('hidden');
+      });
+      const targetContent = document.getElementById(`tab-${targetTab}`);
+      if (targetContent) {
+        targetContent.classList.remove('hidden');
+      }
+    });
+  });
 }
 
 async function deleteModel(modelName) {
@@ -2104,6 +2131,132 @@ if (elements.saveHFTokenBtn && elements.hfTokenInput) {
       if (elements.saveHFTokenBtn.textContent === 'Saving...') {
         elements.saveHFTokenBtn.textContent = 'Save';
       }
+    }
+  });
+}
+
+// Benchmark functionality
+const benchmarkElements = {
+  runBenchmarkBtn: document.getElementById('runBenchmarkBtn'),
+  benchmarkModel: document.getElementById('benchmarkModel'),
+  benchmarkProgress: document.getElementById('benchmarkProgress'),
+  benchmarkProgressBar: document.getElementById('benchmarkProgressBar'),
+  benchmarkStatus: document.getElementById('benchmarkStatus'),
+  benchmarkResults: document.getElementById('benchmarkResults'),
+  benchmarkAudioDuration: document.getElementById('benchmarkAudioDuration'),
+  benchmarkProcessingTime: document.getElementById('benchmarkProcessingTime'),
+  benchmarkRTF: document.getElementById('benchmarkRTF'),
+  benchmarkRating: document.getElementById('benchmarkRating'),
+  benchmarkModelUsed: document.getElementById('benchmarkModelUsed'),
+  benchmarkSummary: document.getElementById('benchmarkSummary')
+};
+
+if (benchmarkElements.runBenchmarkBtn) {
+  benchmarkElements.runBenchmarkBtn.addEventListener('click', async () => {
+    // Hide previous results and show progress
+    benchmarkElements.benchmarkResults.classList.add('hidden');
+    benchmarkElements.benchmarkProgress.classList.remove('hidden');
+    benchmarkElements.benchmarkProgressBar.style.width = '0%';
+    benchmarkElements.benchmarkStatus.textContent = 'Initializing benchmark...';
+    benchmarkElements.runBenchmarkBtn.disabled = true;
+    benchmarkElements.runBenchmarkBtn.innerHTML = `
+      <div class="animate-spin rounded-full h-5 w-5 border-2 border-white border-t-transparent"></div>
+      <span>Running...</span>
+    `;
+    
+    const selectedModel = benchmarkElements.benchmarkModel?.value || 'base';
+    
+    // Listen for progress updates
+    window.electronAPI.onBenchmarkProgress((data) => {
+      if (data.status) {
+        benchmarkElements.benchmarkStatus.textContent = data.status;
+      }
+      if (data.progress) {
+        benchmarkElements.benchmarkProgressBar.style.width = `${data.progress}%`;
+      }
+    });
+    
+    try {
+      const result = await window.electronAPI.runBenchmark({ model: selectedModel });
+      
+      // Hide progress
+      benchmarkElements.benchmarkProgress.classList.add('hidden');
+      
+      if (result.success) {
+        // Show results
+        benchmarkElements.benchmarkResults.classList.remove('hidden');
+        
+        // Update result values
+        benchmarkElements.benchmarkAudioDuration.textContent = `${result.audio_duration}s`;
+        benchmarkElements.benchmarkProcessingTime.textContent = `${result.processing_time}s`;
+        benchmarkElements.benchmarkRTF.textContent = `${result.rtf}x`;
+        benchmarkElements.benchmarkModelUsed.textContent = result.model.charAt(0).toUpperCase() + result.model.slice(1);
+        
+        // Calculate rating based on RTF
+        let rating, ratingColor, summary;
+        if (result.rtf < 0.3) {
+          rating = '⚡ Excellent';
+          ratingColor = 'text-green-500';
+          summary = `Your system processes audio ${(1/result.rtf).toFixed(1)}x faster than real-time! This is excellent performance. You can comfortably use larger models for better accuracy.`;
+        } else if (result.rtf < 0.6) {
+          rating = '🚀 Very Good';
+          ratingColor = 'text-green-400';
+          summary = `Your system processes audio ${(1/result.rtf).toFixed(1)}x faster than real-time. Great performance! You can use medium-sized models without significant delays.`;
+        } else if (result.rtf < 1.0) {
+          rating = '✓ Good';
+          ratingColor = 'text-blue-500';
+          summary = `Your system processes audio ${(1/result.rtf).toFixed(1)}x faster than real-time. Solid performance for most use cases.`;
+        } else if (result.rtf < 2.0) {
+          rating = '⏱ Fair';
+          ratingColor = 'text-yellow-500';
+          summary = `Your system takes ${result.rtf.toFixed(1)}x the audio duration to process. Consider using smaller models like 'base' or 'small' for faster results.`;
+        } else {
+          rating = '🐢 Slow';
+          ratingColor = 'text-orange-500';
+          summary = `Your system takes ${result.rtf.toFixed(1)}x the audio duration to process. Recommend using the 'base' model and enabling 'Fast Mode' for better performance.`;
+        }
+        
+        benchmarkElements.benchmarkRating.textContent = rating;
+        benchmarkElements.benchmarkRating.className = `text-lg font-bold ${ratingColor}`;
+        benchmarkElements.benchmarkSummary.textContent = summary;
+        
+      } else {
+        // Show error
+        benchmarkElements.benchmarkResults.classList.remove('hidden');
+        benchmarkElements.benchmarkResults.innerHTML = `
+          <div class="flex items-center gap-2 mb-3">
+            <span class="material-symbols-outlined text-red-500">error</span>
+            <span class="text-sm font-medium text-red-600 dark:text-red-400">Benchmark Failed</span>
+          </div>
+          <div class="p-3 bg-red-50 dark:bg-red-900/20 rounded-lg border border-red-200 dark:border-red-800">
+            <p class="text-xs text-red-800 dark:text-red-300">${result.error || 'Unknown error occurred'}</p>
+          </div>
+        `;
+      }
+      
+    } catch (error) {
+      console.error('Benchmark error:', error);
+      benchmarkElements.benchmarkProgress.classList.add('hidden');
+      benchmarkElements.benchmarkResults.classList.remove('hidden');
+      benchmarkElements.benchmarkResults.innerHTML = `
+        <div class="flex items-center gap-2 mb-3">
+          <span class="material-symbols-outlined text-red-500">error</span>
+          <span class="text-sm font-medium text-red-600 dark:text-red-400">Benchmark Error</span>
+        </div>
+        <div class="p-3 bg-red-50 dark:bg-red-900/20 rounded-lg border border-red-200 dark:border-red-800">
+          <p class="text-xs text-red-800 dark:text-red-300">${error.message || 'Unknown error occurred'}</p>
+        </div>
+      `;
+    } finally {
+      // Reset button
+      benchmarkElements.runBenchmarkBtn.disabled = false;
+      benchmarkElements.runBenchmarkBtn.innerHTML = `
+        <span class="material-symbols-outlined" style="font-size: 20px;">play_arrow</span>
+        <span>Run Benchmark</span>
+      `;
+      
+      // Remove progress listener
+      window.electronAPI.removeBenchmarkProgressListener();
     }
   });
 }
