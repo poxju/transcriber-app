@@ -1,0 +1,492 @@
+<!DOCTYPE html>
+<html class="dark" lang="en">
+<head>
+  <meta charset="utf-8"/>
+  <meta content="width=device-width, initial-scale=1.0" name="viewport"/>
+  <title>Transcriber</title>
+  <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+  <link href="https://fonts.googleapis.com" rel="preconnect"/>
+  <link crossorigin="" href="https://fonts.gstatic.com" rel="preconnect"/>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&display=swap" rel="stylesheet"/>
+  <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined" rel="stylesheet"/>
+  <script>
+    tailwind.config = {
+      darkMode: "class",
+      theme: {
+        extend: {
+          colors: {
+            "primary": "#135bec",
+            "background-light": "#f6f6f8",
+            "background-dark": "#101622",
+          },
+          fontFamily: {
+            "display": ["Inter", "sans-serif"]
+          },
+          borderRadius: {
+            "DEFAULT": "0.25rem",
+            "lg": "0.5rem",
+            "xl": "0.75rem",
+            "full": "9999px"
+          },
+        },
+      },
+    }
+  </script>
+  <style>
+    .material-symbols-outlined {
+      font-variation-settings: 'FILL' 0, 'wght' 400, 'GRAD' 0, 'opsz' 24;
+      font-size: 20px;
+    }
+    /* Hide scrollbars but allow scrolling */
+    .overflow-y-auto::-webkit-scrollbar,
+    .overflow-y-auto::-webkit-scrollbar-track,
+    .overflow-y-auto::-webkit-scrollbar-thumb,
+    *::-webkit-scrollbar {
+      display: none;
+      width: 0;
+      height: 0;
+    }
+    .overflow-y-auto,
+    * {
+      -ms-overflow-style: none;
+      scrollbar-width: none;
+    }
+  </style>
+</head>
+<body class="bg-background-light dark:bg-background-dark font-display text-[#333333] dark:text-gray-200 h-screen overflow-hidden">
+  <div class="relative flex h-full w-full flex-col group/design-root overflow-hidden">
+    <div class="layout-container flex h-full grow flex-col overflow-hidden">
+      <header class="flex items-center justify-between whitespace-nowrap border-b border-solid border-gray-200 dark:border-b-[#282e39] px-6 py-2 shrink-0">
+        <div class="flex items-center gap-3 text-gray-800 dark:text-white">
+          <div class="text-primary w-6 h-6">
+            <svg fill="none" viewBox="0 0 48 48" xmlns="http://www.w3.org/2000/svg">
+              <path d="M24 45.8096C19.6865 45.8096 15.4698 44.5305 11.8832 42.134C8.29667 39.7376 5.50128 36.3314 3.85056 32.3462C2.19985 28.361 1.76794 23.9758 2.60947 19.7452C3.451 15.5145 5.52816 11.6284 8.57829 8.5783C11.6284 5.52817 15.5145 3.45101 19.7452 2.60948C23.9758 1.76795 28.361 2.19986 32.3462 3.85057C36.3314 5.50129 39.7376 8.29668 42.134 11.8833C44.5305 15.4698 45.8096 19.6865 45.8096 24L24 24L24 45.8096Z" fill="currentColor"></path>
+            </svg>
+          </div>
+          <h2 class="text-lg font-bold tracking-[-0.015em]">Transcriber</h2>
+        </div>
+        <div class="flex gap-2">
+          <button id="settingsBtn" class="flex h-10 w-10 cursor-pointer items-center justify-center overflow-hidden rounded-lg bg-gray-100 dark:bg-[#282e39] text-gray-600 dark:text-white hover:bg-gray-200 dark:hover:bg-[#3b4354] transition-colors">
+            <span class="material-symbols-outlined">settings</span>
+          </button>
+        </div>
+      </header>
+
+      <main class="flex-1 px-6 py-4 overflow-hidden flex flex-col">
+        <div class="mx-auto max-w-7xl h-full flex flex-col overflow-hidden">
+
+          <div class="grid grid-cols-1 lg:grid-cols-3 gap-6 flex-1 overflow-hidden min-h-0">
+            <!-- Left Column: Upload & Settings -->
+            <div class="lg:col-span-1 flex flex-col gap-4 overflow-y-auto min-h-0">
+              <!-- File Upload -->
+              <div class="flex flex-col rounded-xl border border-dashed border-gray-300 dark:border-[#3b4354] bg-white dark:bg-background-dark p-4 transition-all shrink-0" id="uploadArea">
+                <div class="flex flex-col items-center gap-4 text-center">
+                  <div class="flex h-12 w-12 items-center justify-center rounded-full bg-primary/10 text-primary transition-all" id="uploadIcon">
+                    <span class="material-symbols-outlined" style="font-size: 28px;">upload_file</span>
+                  </div>
+                  <div class="flex flex-col gap-1">
+                    <p class="text-gray-900 dark:text-white text-lg font-bold leading-tight tracking-[-0.015em]" id="uploadTitle">Upload File</p>
+                    <p class="text-gray-500 dark:text-gray-400 text-sm font-normal leading-normal" id="uploadSubtitle">Drag & drop audio/video or document (MP4, DOCX, TXT)</p>
+                    <p class="text-gray-600 dark:text-gray-400 text-xs font-normal leading-normal mt-2 hidden" id="selectedFile"></p>
+                  </div>
+                  <button id="browseBtn" class="flex w-full min-w-[84px] max-w-[480px] cursor-pointer items-center justify-center overflow-hidden rounded-lg h-10 px-4 bg-gray-200 dark:bg-[#282e39] text-gray-800 dark:text-white text-sm font-bold leading-normal tracking-[0.015em] hover:bg-gray-300 dark:hover:bg-[#3b4354] transition-colors">
+                    <span class="truncate" id="browseBtnText">Browse files</span>
+                  </button>
+                </div>
+              </div>
+
+              <!-- Settings -->
+              <div class="bg-white dark:bg-background-dark/50 border border-gray-200 dark:border-[#282e39] rounded-xl p-4 flex flex-col gap-4 shrink-0">
+                <h3 class="text-lg font-bold text-gray-900 dark:text-white">Settings</h3>
+                
+                <label class="flex flex-col w-full">
+                  <p class="text-gray-800 dark:text-white text-sm font-medium leading-normal pb-1.5">Transcription Mode</p>
+                  <select id="transcriptionMode" class="form-select flex w-full min-w-0 flex-1 resize-none overflow-hidden rounded-lg text-gray-900 dark:text-white focus:outline-0 focus:ring-2 focus:ring-primary/50 border border-gray-300 dark:border-[#3b4354] bg-background-light dark:bg-[#1c1f27] focus:border-primary h-10 placeholder:text-gray-400 dark:placeholder:text-[#9da6b9] px-3 py-2 text-sm font-normal leading-normal">
+                    <option value="local">Local (Whisper)</option>
+                    <option value="google-cloud">Google Cloud</option>
+                  </select>
+                </label>
+
+                <label class="flex flex-col w-full">
+                  <p class="text-gray-800 dark:text-white text-sm font-medium leading-normal pb-1.5">Transcription Language</p>
+                  <select id="languageSelect" class="form-select flex w-full min-w-0 flex-1 resize-none overflow-hidden rounded-lg text-gray-900 dark:text-white focus:outline-0 focus:ring-2 focus:ring-primary/50 border border-gray-300 dark:border-[#3b4354] bg-background-light dark:bg-[#1c1f27] focus:border-primary h-10 placeholder:text-gray-400 dark:placeholder:text-[#9da6b9] px-3 py-2 text-sm font-normal leading-normal">
+                    <option value="tr">Turkish</option>
+                    <option value="en">English</option>
+                    <option value="de">German</option>
+                    <option value="fr">French</option>
+                    <option value="es">Spanish</option>
+                    <option value="it">Italian</option>
+                    <option value="pt">Portuguese</option>
+                    <option value="ru">Russian</option>
+                    <option value="ja">Japanese</option>
+                    <option value="ko">Korean</option>
+                    <option value="zh">Chinese</option>
+                    <option value="ar">Arabic</option>
+                    <option value="auto">Auto-detect</option>
+                  </select>
+                </label>
+
+                <label class="flex flex-col w-full">
+                  <p class="text-gray-800 dark:text-white text-sm font-medium leading-normal pb-1.5">Transcription Model</p>
+                  <select id="modelSelect" class="form-select flex w-full min-w-0 flex-1 resize-none overflow-hidden rounded-lg text-gray-900 dark:text-white focus:outline-0 focus:ring-2 focus:ring-primary/50 border border-gray-300 dark:border-[#3b4354] bg-background-light dark:bg-[#1c1f27] focus:border-primary h-10 placeholder:text-gray-400 dark:placeholder:text-[#9da6b9] px-3 py-2 text-sm font-normal leading-normal">
+                    <option value="base">Base (Fast, Good Accuracy)</option>
+                    <option value="small">Small (Better Accuracy)</option>
+                    <option value="medium">Medium (Best Balance)</option>
+                    <option value="large">Large (Best Accuracy, Slowest)</option>
+                  </select>
+                </label>
+
+                <label class="flex flex-col w-full">
+                  <p class="text-gray-800 dark:text-white text-sm font-medium leading-normal pb-1.5">Speaker Diarization</p>
+                  <select id="diarizationSelect" class="form-select flex w-full min-w-0 flex-1 resize-none overflow-hidden rounded-lg text-gray-900 dark:text-white focus:outline-0 focus:ring-2 focus:ring-primary/50 border border-gray-300 dark:border-[#3b4354] bg-background-light dark:bg-[#1c1f27] focus:border-primary h-10 placeholder:text-gray-400 dark:placeholder:text-[#9da6b9] px-3 py-2 text-sm font-normal leading-normal">
+                    <option value="hf">Hugging Face (pyannote.audio)</option>
+                    <option value="local">Local (resemblyzer)</option>
+                  </select>
+                </label>
+
+                <div class="flex items-center justify-between gap-3">
+                  <div class="flex items-center gap-3">
+                    <div class="text-gray-600 dark:text-white flex items-center justify-center rounded-lg bg-gray-100 dark:bg-[#282e39] shrink-0 size-8">
+                      <span class="material-symbols-outlined" style="font-size: 18px;">group</span>
+                    </div>
+                    <p class="text-gray-800 dark:text-white text-sm font-normal leading-normal flex-1 truncate">Number of Speakers</p>
+                  </div>
+                  <div class="shrink-0">
+                    <div class="flex items-center gap-2 text-gray-900 dark:text-white">
+                      <button id="speakerDecrement" class="text-xl font-medium leading-normal flex h-7 w-7 items-center justify-center rounded-full bg-gray-200 dark:bg-[#282e39] cursor-pointer hover:bg-gray-300 dark:hover:bg-[#3b4354] transition-colors">-</button>
+                      <input id="speakerCount" class="text-base font-medium leading-normal w-6 p-0 text-center bg-transparent focus:outline-0 focus:ring-0 focus:border-none border-none [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none" type="number" value="2" min="1" max="10"/>
+                      <button id="speakerIncrement" class="text-xl font-medium leading-normal flex h-7 w-7 items-center justify-center rounded-full bg-gray-200 dark:bg-[#282e39] cursor-pointer hover:bg-gray-300 dark:hover:bg-[#3b4354] transition-colors">+</button>
+                    </div>
+                  </div>
+                </div>
+
+                <label class="flex items-center gap-2 cursor-pointer">
+                  <input id="fastMode" type="checkbox" class="form-checkbox h-4 w-4 rounded text-primary bg-gray-200 dark:bg-[#3b4354] border-gray-300 dark:border-[#3b4354] focus:ring-primary/50"/>
+                  <span class="text-gray-800 dark:text-white text-xs font-medium">Fast Mode (2-3x faster, slightly lower quality)</span>
+                </label>
+
+                <label class="flex flex-col w-full">
+                  <p class="text-gray-800 dark:text-white text-sm font-medium leading-normal pb-1.5">Chunk Duration (minutes, optional)</p>
+                  <input id="chunkDuration" type="number" min="0" step="1" placeholder="Leave empty for no chunking" class="form-input flex w-full min-w-0 flex-1 resize-none overflow-hidden rounded-lg text-gray-900 dark:text-white focus:outline-0 focus:ring-2 focus:ring-primary/50 border border-gray-300 dark:border-[#3b4354] bg-background-light dark:bg-[#1c1f27] focus:border-primary h-10 placeholder:text-gray-400 dark:placeholder:text-[#9da6b9] px-3 py-2 text-sm font-normal leading-normal"/>
+                </label>
+              </div>
+
+              <button id="transcribeBtn" class="flex min-w-[84px] w-full cursor-pointer items-center justify-center overflow-hidden rounded-lg h-10 px-4 bg-primary text-white text-sm font-bold leading-normal tracking-[0.015em] disabled:bg-primary/50 disabled:cursor-not-allowed hover:bg-[#0f4bc4] transition-colors shrink-0" disabled="">
+                <span class="truncate" id="transcribeBtnText">Transcribe</span>
+              </button>
+            </div>
+
+            <!-- Right Column: Results -->
+            <div class="lg:col-span-2 flex flex-col overflow-hidden min-h-0">
+              <div class="bg-white dark:bg-background-dark/50 border border-gray-200 dark:border-[#282e39] rounded-xl h-full flex flex-col p-4 overflow-hidden relative">
+                <!-- Progress Overlay -->
+                <div id="progressOverlay" class="hidden absolute inset-0 bg-background-light dark:bg-background-dark rounded-xl flex items-center justify-center z-10">
+                  <div class="flex flex-col items-center gap-6 px-8 py-12 max-w-md w-full">
+                    <h2 class="text-2xl font-bold text-gray-900 dark:text-white text-center">Transcribing your file...</h2>
+                    <p id="progressStatus" class="text-sm text-gray-600 dark:text-gray-400 text-center">Please wait a moment while we process your audio. This shouldn't take long.</p>
+                    
+                    <div class="w-full flex flex-col gap-3">
+                      <!-- Progress Bar -->
+                      <div class="w-full h-2 bg-gray-200 dark:bg-[#282e39] rounded-full overflow-hidden">
+                        <div id="progressBar" class="h-full bg-primary rounded-full transition-all duration-300" style="width: 0%"></div>
+                      </div>
+                      
+                      <!-- Progress Info -->
+                      <div class="flex justify-between items-center text-xs text-gray-600 dark:text-gray-400">
+                        <span id="progressPercent">0% complete</span>
+                        <span id="progressETA">ETA: calculating...</span>
+                      </div>
+                    </div>
+                    
+                    <!-- Stop Button -->
+                    <button id="stopTranscriptionBtn" class="flex w-full cursor-pointer items-center justify-center overflow-hidden rounded-lg h-10 px-4 bg-red-500 text-white text-sm font-bold leading-normal tracking-[0.015em] hover:bg-red-600 transition-colors">
+                      <span class="material-symbols-outlined" style="font-size: 18px; margin-right: 6px;">stop</span>
+                      <span class="truncate">Stop Transcription</span>
+                    </button>
+                  </div>
+                </div>
+
+                <div class="flex flex-col h-full overflow-hidden">
+                  <div class="flex-1 bg-background-light dark:bg-background-dark rounded-lg border border-gray-200 dark:border-[#282e39] overflow-hidden mb-3 min-h-0 flex flex-col">
+                    <!-- Transcription Text Area -->
+                    <div id="transcriptionArea" class="flex-1 overflow-y-auto p-6 flex items-center justify-center min-h-full">
+                      <p id="transcriptionText" class="text-gray-900 dark:text-white text-2xl font-bold text-center w-full">
+                        Transcription will appear here...
+                      </p>
+                    </div>
+                  </div>
+
+                  <div class="bg-background-light dark:bg-background-dark rounded-xl border border-gray-200 dark:border-[#282e39] p-4 shrink-0">
+                    <h4 class="text-base font-bold text-gray-900 dark:text-white mb-3">Edit & Export</h4>
+                    <div class="grid grid-cols-1 md:grid-cols-2 gap-x-6 gap-y-4 mb-4">
+                      <div class="flex flex-col gap-3" id="speakerNamesContainer">
+                        <!-- Speaker name inputs will be dynamically added here -->
+                      </div>
+                      <div class="flex flex-col justify-center gap-2">
+                        <label class="flex items-center gap-2 cursor-pointer">
+                          <input id="includeTimestamps" checked="" type="checkbox" class="form-checkbox h-4 w-4 rounded text-primary bg-gray-200 dark:bg-[#3b4354] border-gray-300 dark:border-[#3b4354] focus:ring-primary/50"/>
+                          <span class="text-gray-800 dark:text-white text-xs font-medium">Include timestamps</span>
+                        </label>
+                      </div>
+                    </div>
+                    <div class="flex items-center gap-2">
+                      <button id="copyBtn" class="flex items-center gap-2 min-w-[84px] cursor-pointer justify-center overflow-hidden rounded-lg h-9 px-3 bg-gray-200 dark:bg-[#282e39] text-gray-800 dark:text-white text-xs font-bold leading-normal tracking-[0.015em] flex-1 hover:bg-gray-300 dark:hover:bg-[#3b4354] transition-colors disabled:opacity-50 disabled:cursor-not-allowed" disabled>
+                        <span class="material-symbols-outlined" style="font-size: 16px;">content_copy</span>
+                        <span class="truncate">Copy</span>
+                      </button>
+                      <button id="downloadBtn" class="flex items-center gap-2 min-w-[84px] cursor-pointer justify-center overflow-hidden rounded-lg h-9 px-3 bg-primary text-white text-xs font-bold leading-normal tracking-[0.015em] flex-1 hover:bg-[#0f4bc4] transition-colors disabled:opacity-50 disabled:cursor-not-allowed" disabled>
+                        <span class="material-symbols-outlined" style="font-size: 16px;">download</span>
+                        <span class="truncate">Download</span>
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </main>
+    </div>
+  </div>
+
+  <!-- Settings Modal -->
+  <div id="settingsModal" class="hidden fixed inset-0 bg-black/50 flex items-center justify-center z-50">
+    <div class="bg-white dark:bg-background-dark rounded-xl shadow-xl max-w-3xl w-full mx-4 max-h-[90vh] overflow-hidden flex flex-col">
+      <!-- Header -->
+      <div class="flex items-center justify-between p-6 border-b border-gray-200 dark:border-[#282e39] shrink-0">
+        <h2 class="text-2xl font-bold text-gray-900 dark:text-white">Settings</h2>
+        <button id="closeSettingsBtn" class="flex h-8 w-8 items-center justify-center rounded-lg hover:bg-gray-100 dark:hover:bg-[#282e39] transition-colors">
+          <span class="material-symbols-outlined text-gray-600 dark:text-gray-400">close</span>
+        </button>
+      </div>
+
+      <!-- Content -->
+      <div class="flex-1 overflow-y-auto p-6">
+          <!-- Whisper Models Section -->
+          <div class="mb-8">
+            <div class="flex items-center justify-between mb-4">
+              <h3 class="text-lg font-bold text-gray-900 dark:text-white flex items-center gap-2">
+                <span class="material-symbols-outlined">smart_toy</span>
+                Whisper Models
+              </h3>
+              <button id="refreshModelsBtn" class="flex items-center gap-2 px-3 py-1.5 text-xs font-medium text-gray-600 dark:text-gray-400 hover:text-gray-900 dark:hover:text-white bg-gray-100 dark:bg-[#282e39] rounded-lg hover:bg-gray-200 dark:hover:bg-[#3b4354] transition-colors">
+                <span class="material-symbols-outlined" style="font-size: 16px;">refresh</span>
+                Refresh
+              </button>
+            </div>
+            <div class="bg-gray-50 dark:bg-[#1c1f27] rounded-lg p-4">
+              <p class="text-sm text-gray-600 dark:text-gray-400 mb-3">Downloaded models are cached locally and can be used offline.</p>
+              <div id="whisperModelsList" class="space-y-2">
+                <div class="flex items-center justify-between p-3 bg-white dark:bg-background-dark rounded-lg">
+                  <div class="flex items-center gap-3">
+                    <span class="material-symbols-outlined text-primary">hourglass_empty</span>
+                    <span class="text-sm text-gray-600 dark:text-gray-400">Loading models...</span>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+        <!-- Diarization Section -->
+        <div class="mb-8">
+          <h3 class="text-lg font-bold text-gray-900 dark:text-white mb-4 flex items-center gap-2">
+            <span class="material-symbols-outlined">group</span>
+            Speaker Diarization
+          </h3>
+          <div class="bg-gray-50 dark:bg-[#1c1f27] rounded-lg p-4">
+            <div id="diarizationInfo" class="space-y-3">
+              <div class="flex items-center justify-between p-3 bg-white dark:bg-background-dark rounded-lg">
+                <div class="flex items-center gap-3">
+                  <span class="material-symbols-outlined text-primary">hourglass_empty</span>
+                  <span class="text-sm text-gray-600 dark:text-gray-400">Loading diarization info...</span>
+                </div>
+              </div>
+            </div>
+            
+            <!-- Hugging Face Token Input -->
+            <div class="mt-4 p-3 bg-white dark:bg-background-dark rounded-lg">
+              <label class="flex flex-col gap-2">
+                <div class="flex items-center justify-between">
+                  <div class="flex items-center gap-2">
+                    <span class="text-sm font-medium text-gray-900 dark:text-white">Hugging Face Token</span>
+                    <button id="hfTokenHelpBtn" class="text-gray-400 hover:text-primary transition-colors" title="How to get Hugging Face token">
+                      <span class="material-symbols-outlined" style="font-size: 18px;">help_outline</span>
+                    </button>
+                  </div>
+                  <span id="hfTokenStatus" class="text-xs px-2 py-1 rounded bg-gray-100 dark:bg-gray-800 text-gray-600 dark:text-gray-400">Checking...</span>
+                </div>
+                <div id="hfTokenHelp" class="hidden mb-2 p-3 bg-blue-50 dark:bg-blue-900/20 rounded-lg border border-blue-200 dark:border-blue-800">
+                  <p class="text-xs font-medium text-blue-900 dark:text-blue-200 mb-2">How to get your Hugging Face token:</p>
+                  <ol class="text-xs text-blue-800 dark:text-blue-300 space-y-1 list-decimal list-inside ml-2">
+                    <li>Go to <a href="https://huggingface.co/join" target="_blank" class="text-primary hover:underline font-medium">huggingface.co/join</a> and create a free account (if you don't have one)</li>
+                    <li>Log in and navigate to <a href="https://huggingface.co/settings/tokens" target="_blank" class="text-primary hover:underline font-medium">Settings → Access Tokens</a></li>
+                    <li>Click "New token" and give it a name (e.g., "Transcription App")</li>
+                    <li>Select "Read" as the token type</li>
+                    <li>Click "Generate token" and copy the token (starts with "hf_")</li>
+                    <li>Paste the token above and click "Save"</li>
+                  </ol>
+                  <p class="text-xs text-blue-700 dark:text-blue-400 mt-2">
+                    <strong>Note:</strong> This token is required for Hugging Face speaker diarization. It's free and only needs "Read" access.
+                  </p>
+                </div>
+                <div class="flex gap-2">
+                  <input 
+                    type="password" 
+                    id="hfTokenInput" 
+                    placeholder="hf_xxxxxxxxxxxxxxxxxxxxxxxxxxxxx" 
+                    class="flex-1 form-input rounded-lg text-gray-900 dark:text-white focus:outline-0 focus:ring-2 focus:ring-primary/50 border border-gray-300 dark:border-[#3b4354] bg-background-light dark:bg-[#1c1f27] focus:border-primary h-9 placeholder:text-gray-400 dark:placeholder:text-[#9da6b9] px-3 py-2 text-xs font-normal"
+                  />
+                  <button id="saveHFTokenBtn" class="px-4 py-2 text-xs font-medium text-white bg-primary rounded-lg hover:bg-[#0f4bc4] transition-colors disabled:bg-primary/50 disabled:cursor-not-allowed">
+                    Save
+                  </button>
+                </div>
+                <p class="text-xs text-gray-500 dark:text-gray-400">
+                  Required for Hugging Face speaker diarization. Get your token from 
+                  <a href="https://huggingface.co/settings/tokens" target="_blank" class="text-primary hover:underline">huggingface.co/settings/tokens</a>
+                </p>
+              </label>
+            </div>
+          </div>
+
+          <!-- Google Cloud Section -->
+          <div class="mb-8">
+            <h3 class="text-lg font-bold text-gray-900 dark:text-white mb-4 flex items-center gap-2">
+              <span class="material-symbols-outlined">cloud</span>
+              Google Cloud Transcription
+            </h3>
+            <div class="bg-gray-50 dark:bg-[#1c1f27] rounded-lg p-4">
+              <div class="space-y-3">
+                <div class="p-3 bg-white dark:bg-background-dark rounded-lg">
+                  <label class="flex flex-col gap-2">
+                    <div class="flex items-center justify-between">
+                      <div class="flex items-center gap-2">
+                        <span class="text-sm font-medium text-gray-700 dark:text-gray-300">Google Cloud Credentials (JSON)</span>
+                        <button id="gcCredentialsHelpBtn" class="text-gray-400 hover:text-primary transition-colors" title="How to get Google Cloud credentials">
+                          <span class="material-symbols-outlined" style="font-size: 18px;">help_outline</span>
+                        </button>
+                      </div>
+                      <span id="gcCredentialsStatus" class="px-2 py-1 text-xs font-medium rounded bg-gray-100 dark:bg-gray-800 text-gray-600 dark:text-gray-400">Not Set</span>
+                    </div>
+                    <div id="gcCredentialsHelp" class="hidden mb-2 p-3 bg-blue-50 dark:bg-blue-900/20 rounded-lg border border-blue-200 dark:border-blue-800">
+                      <p class="text-xs font-medium text-blue-900 dark:text-blue-200 mb-2">How to get your Google Cloud credentials:</p>
+                      <ol class="text-xs text-blue-800 dark:text-blue-300 space-y-1 list-decimal list-inside ml-2">
+                        <li>Go to <a href="https://console.cloud.google.com" target="_blank" class="text-primary hover:underline font-medium">Google Cloud Console</a> and sign in</li>
+                        <li>Create a new project or select an existing one</li>
+                        <li>Enable the <strong>Cloud Speech-to-Text API</strong>:
+                          <ul class="list-disc list-inside ml-4 mt-1">
+                            <li>Go to "APIs & Services" → "Library"</li>
+                            <li>Search for "Cloud Speech-to-Text API"</li>
+                            <li>Click "Enable"</li>
+                          </ul>
+                        </li>
+                        <li>Create a service account:
+                          <ul class="list-disc list-inside ml-4 mt-1">
+                            <li>Go to "IAM & Admin" → "Service Accounts"</li>
+                            <li>Click "Create Service Account"</li>
+                            <li>Enter a name and click "Create and Continue"</li>
+                            <li>Grant role: "Cloud Speech Client" (or "Editor" for full access)</li>
+                            <li>Click "Done"</li>
+                          </ul>
+                        </li>
+                        <li>Create and download the JSON key:
+                          <ul class="list-disc list-inside ml-4 mt-1">
+                            <li>Click on your service account</li>
+                            <li>Go to "Keys" tab → "Add Key" → "Create new key"</li>
+                            <li>Select "JSON" format and click "Create"</li>
+                            <li>The JSON file will download automatically</li>
+                          </ul>
+                        </li>
+                        <li>Click "Browse" above and select the downloaded JSON file</li>
+                      </ol>
+                      <p class="text-xs text-blue-700 dark:text-blue-400 mt-2">
+                        <strong>Note:</strong> Google Cloud offers a free tier with $300 credit. Speech-to-Text API pricing: 
+                        <a href="https://cloud.google.com/speech-to-text/pricing" target="_blank" class="text-primary hover:underline">See pricing</a>
+                      </p>
+                    </div>
+                    <div class="flex gap-2">
+                      <input type="file" id="gcCredentialsFile" accept=".json" class="hidden"/>
+                      <input type="text" id="gcCredentialsPath" placeholder="Select credentials JSON file..." readonly class="flex-1 px-3 py-2 text-sm border border-gray-300 dark:border-[#3b4354] rounded-lg bg-gray-50 dark:bg-[#282e39] text-gray-600 dark:text-gray-400 cursor-not-allowed"/>
+                      <button id="selectGCCredentialsBtn" class="px-4 py-2 text-sm font-medium text-white bg-primary rounded-lg hover:bg-[#0f4bc4] transition-colors">Browse</button>
+                    </div>
+                    <p class="text-xs text-gray-500 dark:text-gray-400 mt-1">Upload your Google Cloud service account JSON credentials file</p>
+                  </label>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- System Info Section -->
+        <div>
+          <h3 class="text-lg font-bold text-gray-900 dark:text-white mb-4 flex items-center gap-2">
+            <span class="material-symbols-outlined">info</span>
+            System Information
+          </h3>
+          <div class="bg-gray-50 dark:bg-[#1c1f27] rounded-lg p-4">
+            <div id="systemInfo" class="space-y-2">
+              <div class="flex items-center justify-between p-2 bg-white dark:bg-background-dark rounded-lg">
+                <span class="text-sm text-gray-600 dark:text-gray-400">Python Version</span>
+                <span id="pythonVersion" class="text-sm font-medium text-gray-900 dark:text-white">-</span>
+              </div>
+              <div class="flex items-center justify-between p-2 bg-white dark:bg-background-dark rounded-lg">
+                <span class="text-sm text-gray-600 dark:text-gray-400">Whisper Cache Directory</span>
+                <span id="whisperCacheDir" class="text-sm font-medium text-gray-900 dark:text-white truncate ml-2">-</span>
+              </div>
+              <div class="flex items-center justify-between p-2 bg-white dark:bg-background-dark rounded-lg">
+                <span class="text-sm text-gray-600 dark:text-gray-400">Hugging Face Cache Directory</span>
+                <span id="hfCacheDir" class="text-sm font-medium text-gray-900 dark:text-white truncate ml-2">-</span>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Cache Management Section -->
+        <div class="mt-8">
+          <h3 class="text-lg font-bold text-gray-900 dark:text-white mb-4 flex items-center gap-2">
+            <span class="material-symbols-outlined">storage</span>
+            Cache Management
+          </h3>
+          <div class="bg-gray-50 dark:bg-[#1c1f27] rounded-lg p-4">
+            <p class="text-sm text-gray-600 dark:text-gray-400 mb-4">Clear cached models and data. This will free up disk space but models will need to be downloaded again when used.</p>
+            <div class="flex flex-col gap-2">
+              <button id="clearWhisperCacheBtn" class="flex items-center justify-between w-full px-4 py-3 bg-white dark:bg-background-dark rounded-lg border border-gray-200 dark:border-[#282e39] hover:bg-gray-50 dark:hover:bg-[#282e39] transition-colors">
+                <div class="flex items-center gap-3">
+                  <span class="material-symbols-outlined text-orange-500">delete_sweep</span>
+                  <div class="text-left">
+                    <div class="text-sm font-medium text-gray-900 dark:text-white">Clear Whisper Cache</div>
+                    <div class="text-xs text-gray-500 dark:text-gray-400">Delete all downloaded Whisper models</div>
+                  </div>
+                </div>
+                <span class="material-symbols-outlined text-gray-400">chevron_right</span>
+              </button>
+              <button id="clearHFCacheBtn" class="flex items-center justify-between w-full px-4 py-3 bg-white dark:bg-background-dark rounded-lg border border-gray-200 dark:border-[#282e39] hover:bg-gray-50 dark:hover:bg-[#282e39] transition-colors">
+                <div class="flex items-center gap-3">
+                  <span class="material-symbols-outlined text-orange-500">delete_sweep</span>
+                  <div class="text-left">
+                    <div class="text-sm font-medium text-gray-900 dark:text-white">Clear Hugging Face Cache</div>
+                    <div class="text-xs text-gray-500 dark:text-gray-400">Delete all cached Hugging Face models</div>
+                  </div>
+                </div>
+                <span class="material-symbols-outlined text-gray-400">chevron_right</span>
+              </button>
+              <button id="clearAllCacheBtn" class="flex items-center justify-between w-full px-4 py-3 bg-red-50 dark:bg-red-900/20 rounded-lg border border-red-200 dark:border-red-900/30 hover:bg-red-100 dark:hover:bg-red-900/30 transition-colors">
+                <div class="flex items-center gap-3">
+                  <span class="material-symbols-outlined text-red-500">warning</span>
+                  <div class="text-left">
+                    <div class="text-sm font-medium text-red-900 dark:text-red-400">Clear All Cache</div>
+                    <div class="text-xs text-red-600 dark:text-red-500">Delete all cached models and data</div>
+                  </div>
+                </div>
+                <span class="material-symbols-outlined text-red-400">chevron_right</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script src="renderer.js"></script>
+</body>
+</html>
+

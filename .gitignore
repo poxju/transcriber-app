@@ -1,0 +1,43 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+env/
+venv/
+ENV/
+.venv
+
+# Virtual environments
+*.egg-info/
+dist/
+build/
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# Output files
+*_transcription.txt
+*_transcription.docx
+*_audio.wav
+
+# Models and cache
+.cache/
+*.pt
+*.pth
+~/.cache/whisper/
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Environment variables and credentials
+.env
+.gc-credentials.json
+*.credentials.json
+

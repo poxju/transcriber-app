@@ -1,0 +1,1007 @@
+const { app, BrowserWindow, ipcMain, dialog } = require('electron');
+const path = require('path');
+const { spawn } = require('child_process');
+const fs = require('fs');
+const os = require('os');
+const { Document, Packer, Paragraph, TextRun, HeadingLevel, AlignmentType } = require('docx');
+
+let mainWindow;
+let currentTranscriptionProcess = null;
+
+function createWindow() {
+  mainWindow = new BrowserWindow({
+    width: 1400,
+    height: 900,
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false
+    },
+    icon: path.join(__dirname, 'assets', 'icon.png'), // Optional icon
+    titleBarStyle: 'default',
+    backgroundColor: '#f6f6f8'
+  });
+
+  mainWindow.loadFile('index.html');
+
+  // Open DevTools in development
+  if (process.argv.includes('--dev')) {
+    mainWindow.webContents.openDevTools();
+  }
+}
+
+app.whenReady().then(() => {
+  createWindow();
+
+  app.on('activate', () => {
+    if (BrowserWindow.getAllWindows().length === 0) {
+      createWindow();
+    }
+  });
+});
+
+app.on('window-all-closed', () => {
+  if (process.platform !== 'darwin') {
+    app.quit();
+  }
+});
+
+// IPC Handlers
+ipcMain.handle('select-video-file', async () => {
+  const result = await dialog.showOpenDialog(mainWindow, {
+    properties: ['openFile'],
+    filters: [
+      { name: 'Video Files', extensions: ['mp4', 'avi', 'mov', 'mkv'] },
+      { name: 'All Files', extensions: ['*'] }
+    ]
+  });
+
+  if (!result.canceled && result.filePaths.length > 0) {
+    return result.filePaths[0];
+  }
+  return null;
+});
+
+ipcMain.handle('select-document-file', async () => {
+  const result = await dialog.showOpenDialog(mainWindow, {
+    properties: ['openFile'],
+    filters: [
+      { name: 'Document Files', extensions: ['txt', 'docx'] },
+      { name: 'Text Files', extensions: ['txt'] },
+      { name: 'Word Documents', extensions: ['docx'] },
+      { name: 'All Files', extensions: ['*'] }
+    ]
+  });
+
+  if (!result.canceled && result.filePaths.length > 0) {
+    return result.filePaths[0];
+  }
+  return null;
+});
+
+// Unified file selection for both video and document files
+ipcMain.handle('select-file', async () => {
+  const result = await dialog.showOpenDialog(mainWindow, {
+    properties: ['openFile'],
+    filters: [
+      { name: 'All Supported Files', extensions: ['mp4', 'avi', 'mov', 'mkv', 'txt', 'docx'] },
+      { name: 'Video Files', extensions: ['mp4', 'avi', 'mov', 'mkv'] },
+      { name: 'Document Files', extensions: ['txt', 'docx'] },
+      { name: 'All Files', extensions: ['*'] }
+    ]
+  });
+
+  if (!result.canceled && result.filePaths.length > 0) {
+    return result.filePaths[0];
+  }
+  return null;
+});
+
+ipcMain.handle('transcribe-video', async (event, options) => {
+  return new Promise((resolve, reject) => {
+    // Check if cloud transcription is requested
+    if (options.mode === 'google-cloud') {
+      const scriptPath = path.join(__dirname, '..', 'transcribe_google_cloud.py');
+      
+      // Verify script exists
+      if (!fs.existsSync(scriptPath)) {
+        reject({
+          success: false,
+          error: `Google Cloud transcription script not found at: ${scriptPath}`
+        });
+        return;
+      }
+      
+      // Get Google Cloud credentials path
+      const credentialsPath = getGCCredentialsPath();
+      if (!credentialsPath || !fs.existsSync(credentialsPath)) {
+        reject({
+          success: false,
+          error: 'Google Cloud credentials not configured. Please set up credentials in Settings.'
+        });
+        return;
+      }
+      
+      const args = [scriptPath, options.videoPath, '--credentials', credentialsPath];
+      
+      // Add language if specified
+      if (options.language && options.language !== 'auto') {
+        args.push('--language', options.language);
+      }
+      
+      // Add speaker count for diarization (default to 2 if not specified)
+      const speakerCount = options.speakerCount || 2;
+      args.push('--speaker-count', speakerCount.toString());
+      
+      const pythonProcess = spawn('python3', args, {
+        cwd: path.dirname(scriptPath),
+        detached: false
+      });
+      
+      handleTranscriptionProcess(pythonProcess, event, options, resolve, reject);
+    } else {
+      // Local transcription (Whisper)
+      const scriptPath = path.join(__dirname, '..', 'transcribe.py');
+      
+      // Verify script exists
+      if (!fs.existsSync(scriptPath)) {
+        reject({
+          success: false,
+          error: `Python script not found at: ${scriptPath}`
+        });
+        return;
+      }
+      
+      const args = [scriptPath, options.videoPath];
+
+      // Add optional arguments
+      if (options.language && options.language !== 'auto') {
+        args.push('--language', options.language);
+      }
+      if (options.model && options.model !== 'base') {
+        args.push('--model', options.model);
+      }
+      if (options.local) {
+        args.push('--local');
+      }
+      if (options.fast) {
+        args.push('--fast');
+      }
+      if (options.chunkDuration) {
+        args.push('--chunk-duration', options.chunkDuration.toString());
+      }
+      if (options.hfToken) {
+        args.push('--hf-token', options.hfToken);
+      }
+
+      const pythonProcess = spawn('python3', args, {
+        cwd: path.dirname(scriptPath),
+        detached: false // Keep attached so we can kill it properly
+      });
+      
+      handleTranscriptionProcess(pythonProcess, event, options, resolve, reject);
+    }
+  });
+});
+
+// Helper function to handle transcription process
+function handleTranscriptionProcess(pythonProcess, event, options, resolve, reject) {
+  // Store the process reference so we can kill it
+  currentTranscriptionProcess = pythonProcess;
+
+  let stdout = '';
+  let stderr = '';
+
+  pythonProcess.stdout.on('data', (data) => {
+    stdout += data.toString();
+    // Send progress updates to renderer
+    event.sender.send('transcription-progress', data.toString());
+  });
+
+  pythonProcess.stderr.on('data', (data) => {
+    stderr += data.toString();
+    event.sender.send('transcription-progress', data.toString());
+  });
+
+  pythonProcess.on('close', (code) => {
+    // Clear the process reference when it closes
+    currentTranscriptionProcess = null;
+    
+    if (code === 0) {
+      // Find output files
+      const videoDir = path.dirname(options.videoPath);
+      const videoName = path.basename(options.videoPath, path.extname(options.videoPath));
+      const txtPath = path.join(videoDir, `${videoName}_transcription.txt`);
+      const docxPath = path.join(videoDir, `${videoName}_transcription.docx`);
+
+      let transcriptionText = '';
+      if (fs.existsSync(txtPath)) {
+        transcriptionText = fs.readFileSync(txtPath, 'utf-8');
+      }
+
+      resolve({
+        success: true,
+        txtPath: fs.existsSync(txtPath) ? txtPath : null,
+        docxPath: fs.existsSync(docxPath) ? docxPath : null,
+        transcriptionText: transcriptionText,
+        output: stdout
+      });
+    } else {
+      reject({
+        success: false,
+        error: stderr || stdout,
+        code: code
+      });
+    }
+  });
+
+  pythonProcess.on('error', (error) => {
+    // Clear the process reference on error
+    currentTranscriptionProcess = null;
+    reject({
+      success: false,
+      error: error.message
+    });
+  });
+}
+
+// Helper function to get Google Cloud credentials path
+function getGCCredentialsPath() {
+  const configPath = path.join(__dirname, '..', '.gc-credentials.json');
+  if (fs.existsSync(configPath)) {
+    const config = JSON.parse(fs.readFileSync(configPath, 'utf-8'));
+    return config.credentialsPath;
+  }
+  return null;
+}
+
+// Stop transcription process
+ipcMain.handle('stop-transcription', async () => {
+  if (currentTranscriptionProcess) {
+    try {
+      const processToKill = currentTranscriptionProcess;
+      currentTranscriptionProcess = null;
+      
+      // Kill the process
+      if (process.platform === 'win32') {
+        // Windows: kill the process tree
+        spawn('taskkill', ['/pid', processToKill.pid, '/T', '/F']);
+      } else {
+        // Unix-like: kill the process and its children
+        try {
+          processToKill.kill('SIGTERM');
+          // Force kill if it doesn't respond after 2 seconds
+          setTimeout(() => {
+            if (processToKill && !processToKill.killed) {
+              try {
+                processToKill.kill('SIGKILL');
+              } catch (e) {
+                // Process may already be dead
+              }
+            }
+          }, 2000);
+        } catch (e) {
+          // Process may already be dead
+        }
+      }
+      
+      return { success: true, message: 'Transcription stopped' };
+    } catch (error) {
+      currentTranscriptionProcess = null;
+      return { success: false, error: error.message };
+    }
+  }
+  return { success: false, error: 'No transcription process running' };
+});
+
+// Get Whisper models info
+ipcMain.handle('get-whisper-models', async () => {
+  return new Promise((resolve, reject) => {
+    const scriptPath = path.join(__dirname, '..', 'transcribe.py');
+    const checkScript = `
+import os
+from pathlib import Path
+import json
+
+models = ['base', 'small', 'medium', 'large']
+downloaded = []
+
+# Check Whisper cache directory
+cache_dir = Path.home() / '.cache' / 'whisper'
+if cache_dir.exists():
+    for model in models:
+        model_file = cache_dir / f'{model}.pt'
+        if model_file.exists():
+            size = os.path.getsize(model_file)
+            size_mb = size / (1024 * 1024)
+            if size_mb > 1024:
+                size_str = f'{size_mb / 1024:.2f} GB'
+            else:
+                size_str = f'{size_mb:.2f} MB'
+            downloaded.append({
+                'name': model,
+                'size': size_str
+            })
+
+print(json.dumps(downloaded))
+`;
+
+    const pythonProcess = spawn('python3', ['-c', checkScript], {
+      cwd: path.dirname(scriptPath)
+    });
+
+    let stdout = '';
+    let stderr = '';
+
+    pythonProcess.stdout.on('data', (data) => {
+      stdout += data.toString();
+    });
+
+    pythonProcess.stderr.on('data', (data) => {
+      stderr += data.toString();
+    });
+
+    pythonProcess.on('close', (code) => {
+      if (code === 0) {
+        try {
+          const output = stdout.trim();
+          console.log('Whisper models output:', output);
+          const models = output ? JSON.parse(output) : [];
+          console.log('Parsed models:', models);
+          resolve(models);
+        } catch (error) {
+          console.error('Error parsing models JSON:', error, 'Output:', stdout, 'Stderr:', stderr);
+          resolve([]);
+        }
+      } else {
+        console.error('Python script error. Code:', code, 'Stderr:', stderr, 'Stdout:', stdout);
+        resolve([]);
+      }
+    });
+
+    pythonProcess.on('error', (error) => {
+      console.error('Error spawning Python process:', error);
+      resolve([]);
+    });
+  });
+});
+
+// Get diarization info
+ipcMain.handle('get-diarization-info', async () => {
+  return new Promise((resolve) => {
+    const scriptPath = path.join(__dirname, '..', 'transcribe.py');
+    const checkScript = `
+import json
+import os
+from pathlib import Path
+
+info = {
+    'localAvailable': False,
+    'hfAvailable': False,
+    'hfModels': []
+}
+
+# Check local diarization
+try:
+    import resemblyzer
+    import sklearn
+    info['localAvailable'] = True
+except ImportError:
+    pass
+
+# Check Hugging Face diarization
+try:
+    import pyannote.audio
+    info['hfAvailable'] = True
+    
+    # Check for cached models
+    hf_cache = Path.home() / '.cache' / 'huggingface' / 'hub'
+    if hf_cache.exists():
+        models = []
+        for item in hf_cache.iterdir():
+            if item.is_dir():
+                if 'pyannote' in item.name.lower() or 'speaker' in item.name.lower() or 'segmentation' in item.name.lower():
+                    models.append(item.name)
+        info['hfModels'] = models[:5]  # Limit to 5 models
+except ImportError:
+    pass
+
+print(json.dumps(info))
+`;
+
+    const pythonProcess = spawn('python3', ['-c', checkScript], {
+      cwd: path.dirname(scriptPath)
+    });
+
+    let stdout = '';
+    let stderr = '';
+
+    pythonProcess.stdout.on('data', (data) => {
+      stdout += data.toString();
+    });
+
+    pythonProcess.stderr.on('data', (data) => {
+      stderr += data.toString();
+    });
+
+    pythonProcess.on('close', (code) => {
+      try {
+        const info = JSON.parse(stdout.trim() || '{}');
+        resolve(info);
+      } catch (error) {
+        resolve({
+          localAvailable: false,
+          hfAvailable: false,
+          hfModels: []
+        });
+      }
+    });
+
+    pythonProcess.on('error', (error) => {
+      resolve({
+        localAvailable: false,
+        hfAvailable: false,
+        hfModels: []
+      });
+    });
+  });
+});
+
+// Get system info
+ipcMain.handle('get-system-info', async () => {
+  return new Promise((resolve) => {
+    const scriptPath = path.join(__dirname, '..', 'transcribe.py');
+    const checkScript = `
+import json
+import sys
+from pathlib import Path
+
+info = {
+    'pythonVersion': sys.version.split()[0],
+    'whisperCacheDir': str(Path.home() / '.cache' / 'whisper'),
+    'hfCacheDir': str(Path.home() / '.cache' / 'huggingface' / 'hub')
+}
+
+print(json.dumps(info))
+`;
+
+    const pythonProcess = spawn('python3', ['-c', checkScript], {
+      cwd: path.dirname(scriptPath)
+    });
+
+    let stdout = '';
+    let stderr = '';
+
+    pythonProcess.stdout.on('data', (data) => {
+      stdout += data.toString();
+    });
+
+    pythonProcess.stderr.on('data', (data) => {
+      stderr += data.toString();
+    });
+
+    pythonProcess.on('close', (code) => {
+      try {
+        const info = JSON.parse(stdout.trim() || '{}');
+        resolve(info);
+      } catch (error) {
+        resolve({
+          pythonVersion: 'Unknown',
+          whisperCacheDir: 'Unknown',
+          hfCacheDir: 'Unknown'
+        });
+      }
+    });
+
+    pythonProcess.on('error', (error) => {
+      resolve({
+        pythonVersion: 'Unknown',
+        whisperCacheDir: 'Unknown',
+        hfCacheDir: 'Unknown'
+      });
+    });
+  });
+});
+
+ipcMain.handle('select-export-format', async () => {
+  const result = await dialog.showMessageBox(mainWindow, {
+    type: 'question',
+    buttons: ['TXT', 'DOCX', 'Cancel'],
+    defaultId: 1,
+    title: 'Export Format',
+    message: 'Choose export format:',
+    detail: 'Select how you want to export the transcription.'
+  });
+  
+  if (result.response === 0) {
+    return 'txt';
+  } else if (result.response === 1) {
+    return 'docx';
+  } else {
+    return 'cancel';
+  }
+});
+
+ipcMain.handle('save-file', async (event, options) => {
+  const result = await dialog.showSaveDialog(mainWindow, {
+    defaultPath: options.defaultPath,
+    filters: options.filters || [
+      { name: 'Text Files', extensions: ['txt'] },
+      { name: 'Word Documents', extensions: ['docx'] },
+      { name: 'All Files', extensions: ['*'] }
+    ]
+  });
+
+  if (!result.canceled && result.filePath) {
+    try {
+      if (options.format === 'docx') {
+        // Create DOCX document
+        const lines = options.content.split('\n');
+        const paragraphs = [];
+        
+        // Helper function to add spaces after punctuation
+        function addSpacesAfterPunctuation(text) {
+          // Add space after punctuation marks if not already present
+          return text
+            .replace(/([.,!?;:])([^\s])/g, '$1 $2') // Add space after punctuation if followed by non-space
+            .replace(/\s+/g, ' ') // Normalize multiple spaces to single space
+            .trim();
+        }
+        
+        for (let i = 0; i < lines.length; i++) {
+          const line = lines[i];
+          const trimmed = line.trim();
+          
+          if (!trimmed) {
+            // Empty line - add spacing
+            if (paragraphs.length > 0) {
+              paragraphs.push(new Paragraph({ 
+                text: '',
+                alignment: AlignmentType.JUSTIFIED
+              }));
+            }
+            continue;
+          }
+          
+          // Check if line matches format: **SpeakerName:** text content (all on one line)
+          const speakerWithTextMatch = trimmed.match(/^\*\*(.+?):\*\*\s*(.+)$/);
+          if (speakerWithTextMatch) {
+            const speakerName = speakerWithTextMatch[1];
+            const textContent = addSpacesAfterPunctuation(speakerWithTextMatch[2]);
+            paragraphs.push(new Paragraph({
+              children: [
+                new TextRun({ 
+                  text: speakerName + ': ', 
+                  bold: true,
+                  size: 28
+                }),
+                new TextRun({ 
+                  text: textContent,
+                  size: 28
+                })
+              ],
+              spacing: { after: 120 },
+              alignment: AlignmentType.JUSTIFIED
+            }));
+            continue;
+          }
+          
+          // Check if line is just a speaker name (bold format **NAME**)
+          const boldMatch = trimmed.match(/^\*\*(.+?)\*\*$/);
+          if (boldMatch) {
+            // Speaker name - check if next line has content to combine
+            const speakerName = boldMatch[1];
+            if (i + 1 < lines.length && lines[i + 1].trim()) {
+              // Combine speaker name with next line's content
+              const nextLine = addSpacesAfterPunctuation(lines[i + 1].trim());
+              paragraphs.push(new Paragraph({
+                children: [
+                  new TextRun({ 
+                    text: speakerName + ': ', 
+                    bold: true,
+                    size: 28
+                  }),
+                  new TextRun({ 
+                    text: nextLine,
+                    size: 28
+                  })
+                ],
+                spacing: { after: 120 },
+                alignment: AlignmentType.JUSTIFIED
+              }));
+              i++; // Skip the next line since we've combined it
+            } else {
+              // Speaker name alone
+              paragraphs.push(new Paragraph({
+                children: [new TextRun({ 
+                  text: speakerName, 
+                  bold: true,
+                  size: 28
+                })],
+                spacing: { after: 120 },
+                alignment: AlignmentType.JUSTIFIED
+              }));
+            }
+            continue;
+          }
+          
+          // Check if line matches format: SpeakerName: text content (without markdown)
+          const plainSpeakerMatch = trimmed.match(/^([A-ZÇĞİÖŞÜ][A-ZÇĞİÖŞÜa-zçğıöşü]+(?:\s+[A-ZÇĞİÖŞÜ][A-ZÇĞİÖŞÜa-zçğıöşü]+)?):\s*(.+)$/);
+          if (plainSpeakerMatch) {
+            const speakerName = plainSpeakerMatch[1];
+            const textContent = addSpacesAfterPunctuation(plainSpeakerMatch[2]);
+            paragraphs.push(new Paragraph({
+              children: [
+                new TextRun({ 
+                  text: speakerName + ': ', 
+                  bold: true,
+                  size: 28
+                }),
+                new TextRun({ 
+                  text: textContent,
+                  size: 28
+                })
+              ],
+              spacing: { after: 120 },
+              alignment: AlignmentType.JUSTIFIED
+            }));
+            continue;
+          }
+          
+          // Check if this looks like a speaker name (short line, capitalized, preceded by empty line)
+          const isPotentialSpeaker = trimmed.length < 50 && 
+            trimmed.match(/^[A-ZÇĞİÖŞÜ][A-ZÇĞİÖŞÜa-zçğıöşü]+(?:\s+[A-ZÇĞİÖŞÜ][A-ZÇĞİÖŞÜa-zçğıöşü]+)?$/) &&
+            (i === 0 || lines[i-1].trim() === '');
+          
+          if (isPotentialSpeaker && i + 1 < lines.length && lines[i + 1].trim()) {
+            // Combine speaker name with next line's content
+            const nextLine = addSpacesAfterPunctuation(lines[i + 1].trim());
+            paragraphs.push(new Paragraph({
+              children: [
+                new TextRun({ 
+                  text: trimmed + ': ', 
+                  bold: true,
+                  size: 28
+                }),
+                new TextRun({ 
+                  text: nextLine,
+                  size: 28
+                })
+              ],
+              spacing: { after: 120 },
+              alignment: AlignmentType.JUSTIFIED
+            }));
+            i++; // Skip the next line since we've combined it
+          } else {
+            // Regular text content
+            paragraphs.push(new Paragraph({
+              text: addSpacesAfterPunctuation(trimmed),
+              spacing: { after: 80 },
+              alignment: AlignmentType.JUSTIFIED
+            }));
+          }
+        }
+        
+        const doc = new Document({
+          sections: [{
+            properties: {},
+            children: paragraphs
+          }]
+        });
+        
+        // Generate DOCX buffer
+        const buffer = await Packer.toBuffer(doc);
+        fs.writeFileSync(result.filePath, buffer);
+      } else {
+        // Save as TXT
+        fs.writeFileSync(result.filePath, options.content, 'utf-8');
+      }
+      
+      return { success: true, path: result.filePath };
+    } catch (error) {
+      return { success: false, error: error.message };
+    }
+  }
+  return { success: false, cancelled: true };
+});
+
+ipcMain.handle('read-file', async (event, filePath) => {
+  try {
+    const content = fs.readFileSync(filePath, 'utf-8');
+    return { success: true, content };
+  } catch (error) {
+    return { success: false, error: error.message };
+  }
+});
+
+ipcMain.handle('read-document', async (event, filePath) => {
+  try {
+    const ext = path.extname(filePath).toLowerCase();
+    
+    if (ext === '.txt') {
+      // Read text file
+      const content = fs.readFileSync(filePath, 'utf-8');
+      return { success: true, content };
+    } else if (ext === '.docx') {
+      // Read DOCX file - DOCX files are ZIP archives containing XML
+      try {
+        const AdmZip = require('adm-zip');
+        const zip = new AdmZip(filePath);
+        const xml = zip.readAsText('word/document.xml');
+        
+        // Extract text from XML - DOCX uses <w:t> tags for text
+        // Preserve line breaks by detecting <w:p> (paragraph) tags
+        let text = '';
+        const paragraphs = xml.split(/<w:p[^>]*>/);
+        
+        for (let i = 1; i < paragraphs.length; i++) {
+          const para = paragraphs[i].split('</w:p>')[0];
+          const textMatches = para.match(/<w:t[^>]*>([^<]*)<\/w:t>/g);
+          if (textMatches) {
+            const paraText = textMatches
+              .map(match => match.replace(/<w:t[^>]*>([^<]*)<\/w:t>/, '$1'))
+              .join('')
+              .trim();
+            if (paraText) {
+              text += paraText + '\n';
+            }
+          }
+        }
+        
+        // If no paragraphs found, try simple extraction
+        if (!text) {
+          const textMatches = xml.match(/<w:t[^>]*>([^<]*)<\/w:t>/g);
+          if (textMatches) {
+            text = textMatches
+              .map(match => match.replace(/<w:t[^>]*>([^<]*)<\/w:t>/, '$1'))
+              .join('')
+              .replace(/\s+/g, ' ')
+              .trim();
+          } else {
+            // Fallback: remove all XML tags
+            text = xml.replace(/<[^>]+>/g, ' ')
+                      .replace(/\s+/g, ' ')
+                      .trim();
+          }
+        }
+        
+        // Replace XML entities
+        text = text.replace(/&lt;/g, '<')
+                   .replace(/&gt;/g, '>')
+                   .replace(/&amp;/g, '&')
+                   .replace(/&quot;/g, '"')
+                   .replace(/&apos;/g, "'");
+        
+        return { success: true, content: text.trim() };
+      } catch (zipError) {
+        // If adm-zip is not available, try reading as text (won't work well but won't crash)
+        return { success: false, error: 'DOCX parsing requires adm-zip package. Please run: npm install adm-zip' };
+      }
+    } else {
+      return { success: false, error: 'Unsupported file type. Please use .txt or .docx files.' };
+    }
+  } catch (error) {
+    return { success: false, error: error.message };
+  }
+});
+
+// Delete Whisper model
+ipcMain.handle('delete-whisper-model', async (event, modelName) => {
+  try {
+    const cacheDir = path.join(os.homedir(), '.cache', 'whisper');
+    const modelFile = path.join(cacheDir, `${modelName}.pt`);
+    
+    if (fs.existsSync(modelFile)) {
+      fs.unlinkSync(modelFile);
+      return { success: true, message: `Model ${modelName} deleted successfully` };
+    } else {
+      return { success: false, error: `Model ${modelName} not found` };
+    }
+  } catch (error) {
+    return { success: false, error: error.message };
+  }
+});
+
+// Clear cache
+ipcMain.handle('clear-cache', async (event, cacheType) => {
+  try {
+    let deletedCount = 0;
+    let totalSize = 0;
+    
+    if (cacheType === 'whisper' || cacheType === 'all') {
+      const whisperCacheDir = path.join(os.homedir(), '.cache', 'whisper');
+      if (fs.existsSync(whisperCacheDir)) {
+        const files = fs.readdirSync(whisperCacheDir);
+        for (const file of files) {
+          const filePath = path.join(whisperCacheDir, file);
+          try {
+            const stats = fs.statSync(filePath);
+            if (stats.isFile()) {
+              totalSize += stats.size;
+              fs.unlinkSync(filePath);
+              deletedCount++;
+            }
+          } catch (err) {
+            console.error(`Error deleting ${filePath}:`, err);
+          }
+        }
+      }
+    }
+    
+    if (cacheType === 'huggingface' || cacheType === 'all') {
+      const hfCacheDir = path.join(os.homedir(), '.cache', 'huggingface', 'hub');
+      if (fs.existsSync(hfCacheDir)) {
+        const deleteDir = (dir) => {
+          if (fs.existsSync(dir)) {
+            const files = fs.readdirSync(dir);
+            for (const file of files) {
+              const filePath = path.join(dir, file);
+              try {
+                const stats = fs.statSync(filePath);
+                if (stats.isDirectory()) {
+                  deleteDir(filePath);
+                  fs.rmdirSync(filePath);
+                } else {
+                  totalSize += stats.size;
+                  fs.unlinkSync(filePath);
+                  deletedCount++;
+                }
+              } catch (err) {
+                console.error(`Error deleting ${filePath}:`, err);
+              }
+            }
+          }
+        };
+        deleteDir(hfCacheDir);
+      }
+    }
+    
+    const sizeMB = (totalSize / (1024 * 1024)).toFixed(2);
+    const sizeGB = (totalSize / (1024 * 1024 * 1024)).toFixed(2);
+    const sizeStr = totalSize > 1024 * 1024 * 1024 ? `${sizeGB} GB` : `${sizeMB} MB`;
+    
+    return { 
+      success: true, 
+      message: `Deleted ${deletedCount} file(s), freed ${sizeStr} of disk space` 
+    };
+  } catch (error) {
+    return { success: false, error: error.message };
+  }
+});
+
+// Get Hugging Face token
+ipcMain.handle('get-hf-token', async () => {
+  try {
+    // Check .env file first
+    const envPath = path.join(__dirname, '..', '.env');
+    if (fs.existsSync(envPath)) {
+      const envContent = fs.readFileSync(envPath, 'utf-8');
+      const tokenMatch = envContent.match(/HUGGING_FACE_TOKEN\s*=\s*(.+)/i) || envContent.match(/HF_TOKEN\s*=\s*(.+)/i);
+      if (tokenMatch) {
+        const token = tokenMatch[1].trim().replace(/^["']|["']$/g, '');
+        if (token) {
+          return { success: true, token: token, source: '.env file' };
+        }
+      }
+    }
+
+    // Check environment variables
+    const envToken = process.env.HUGGING_FACE_TOKEN || process.env.HF_TOKEN;
+    if (envToken) {
+      return { success: true, token: envToken, source: 'environment variable' };
+    }
+
+    // Check default Hugging Face token file
+    const tokenPath = path.join(os.homedir(), '.huggingface', 'token');
+    if (fs.existsSync(tokenPath)) {
+      const token = fs.readFileSync(tokenPath, 'utf-8').trim();
+      if (token) {
+        return { success: true, token: token, source: '~/.huggingface/token' };
+      }
+    }
+
+    return { success: false, token: null, source: null };
+  } catch (error) {
+    return { success: false, error: error.message };
+  }
+});
+
+// Save Hugging Face token
+ipcMain.handle('save-hf-token', async (event, token) => {
+  try {
+    // Save to .env file (create if doesn't exist)
+    const envPath = path.join(__dirname, '..', '.env');
+    let envContent = '';
+    
+    if (fs.existsSync(envPath)) {
+      envContent = fs.readFileSync(envPath, 'utf-8');
+      // Remove existing HUGGING_FACE_TOKEN or HF_TOKEN lines
+      envContent = envContent.replace(/HUGGING_FACE_TOKEN\s*=.*/gi, '');
+      envContent = envContent.replace(/HF_TOKEN\s*=.*/gi, '');
+      envContent = envContent.trim();
+    }
+    
+    // Add new token line
+    if (envContent && !envContent.endsWith('\n')) {
+      envContent += '\n';
+    }
+    envContent += `HUGGING_FACE_TOKEN=${token}\n`;
+    
+    // Write to .env file
+    fs.writeFileSync(envPath, envContent, 'utf-8');
+    
+    return { success: true, message: 'Token saved to .env file' };
+  } catch (error) {
+    return { success: false, error: error.message };
+  }
+});
+
+// Google Cloud credentials handlers
+ipcMain.handle('select-gc-credentials-file', async () => {
+  try {
+    const result = await dialog.showOpenDialog(mainWindow, {
+      title: 'Select Google Cloud Credentials File',
+      filters: [
+        { name: 'JSON Files', extensions: ['json'] },
+        { name: 'All Files', extensions: ['*'] }
+      ],
+      properties: ['openFile']
+    });
+    
+    if (result.canceled || result.filePaths.length === 0) {
+      return { success: false, cancelled: true };
+    }
+    
+    return { success: true, filePath: result.filePaths[0] };
+  } catch (error) {
+    return { success: false, error: error.message };
+  }
+});
+
+ipcMain.handle('get-gc-credentials', async () => {
+  try {
+    const credentialsPath = getGCCredentialsPath();
+    if (credentialsPath && fs.existsSync(credentialsPath)) {
+      return { success: true, path: credentialsPath };
+    }
+    return { success: false, path: null };
+  } catch (error) {
+    return { success: false, error: error.message };
+  }
+});
+
+ipcMain.handle('save-gc-credentials', async (event, credentialsPath) => {
+  try {
+    // Validate that the file exists and is a JSON file
+    if (!fs.existsSync(credentialsPath)) {
+      return { success: false, error: 'Credentials file not found. Please select a valid JSON file.' };
+    }
+    
+    // Try to parse the JSON to validate it
+    try {
+      const credentialsContent = fs.readFileSync(credentialsPath, 'utf-8');
+      const credentials = JSON.parse(credentialsContent);
+      
+      // Validate it's a service account key
+      if (!credentials.type || credentials.type !== 'service_account') {
+        return { success: false, error: 'Invalid credentials file. Expected a service account JSON file.' };
+      }
+      
+      if (!credentials.project_id || !credentials.private_key || !credentials.client_email) {
+        return { success: false, error: 'Invalid credentials file. Missing required fields.' };
+      }
+    } catch (parseError) {
+      return { success: false, error: 'Invalid JSON credentials file: ' + parseError.message };
+    }
+    
+    // Save the absolute path to a config file
+    const configPath = path.join(__dirname, '..', '.gc-credentials.json');
+    const config = { credentialsPath: path.resolve(credentialsPath) };
+    fs.writeFileSync(configPath, JSON.stringify(config, null, 2));
+    
+    return { success: true, path: config.credentialsPath };
+  } catch (error) {
+    return { success: false, error: error.message };
+  }
+});
+

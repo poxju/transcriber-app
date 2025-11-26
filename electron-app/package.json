@@ -1,0 +1,26 @@
+{
+  "name": "transcribepro",
+  "version": "1.0.0",
+  "description": "Turkish Video Transcription with Speaker Diarization - Electron UI",
+  "main": "main.js",
+  "scripts": {
+    "start": "electron .",
+    "dev": "electron . --dev"
+  },
+  "keywords": [
+    "transcription",
+    "electron",
+    "whisper",
+    "speaker-diarization"
+  ],
+  "author": "",
+  "license": "MIT",
+  "devDependencies": {
+    "electron": "^28.0.0"
+  },
+  "dependencies": {
+    "adm-zip": "^0.5.10",
+    "docx": "^8.5.0"
+  }
+}
+
