@@ -13,6 +13,26 @@ import librosa  # type: ignore
 from transcription_base import TranscriptionStrategy, normalize_speaker_labels
 
 
+def get_model_path(model_type: str, model_size: str) -> Path:
+    """
+    Get the custom model path in .cache/transcriber_app/models/{model_type}-{model_size}/.
+    
+    Args:
+        model_type: Model type ('whisper' or 'faster-whisper')
+        model_size: Model size (e.g., 'base', 'large-v3')
+        
+    Returns:
+        Path to the model directory
+    """
+    # Use standard cache directory: ~/.cache/transcriber_app/models/
+    import os
+    cache_dir = Path.home() / ".cache" / "transcriber_app" / "models"
+    model_name = f"{model_type}-{model_size}"
+    model_path = cache_dir / model_name
+    model_path.mkdir(parents=True, exist_ok=True)
+    return model_path
+
+
 class WhisperStrategy(TranscriptionStrategy):
     """
     Strategy for OpenAI Whisper model.
@@ -50,12 +70,66 @@ class WhisperStrategy(TranscriptionStrategy):
         else:
             self.device = device
         
+        # Check if model needs to be downloaded
+        import json
+        import sys
+        from pathlib import Path
+        
+        model_needs_download = self._check_model_exists(model_size, "whisper")
+        
+        if model_needs_download:
+            # Send download progress update
+            download_update = {
+                'type': 'progress',
+                'step': 'downloading_model',
+                'status': f'Downloading Whisper model ({model_size})...',
+                'progress': 0,
+                'model_size': model_size,
+                'model_type': 'whisper',  # Explicitly mark as Whisper model
+                'downloading': True
+            }
+            print(json.dumps(download_update), flush=True)
+        else:
+            # Model exists, send loading update
+            loading_update = {
+                'type': 'progress',
+                'step': 'loading_model',
+                'status': f'Loading Whisper model ({model_size})...',
+                'progress': 2,
+                'model_size': model_size,
+                'model_type': 'whisper',
+                'downloading': False
+            }
+            print(json.dumps(loading_update), flush=True)
+        
         print(f"Status: Loading Whisper model ({model_size})...")
         print(f"Loading Whisper model ({model_size})...")
         print(f"  Device: {self.device}")
         
         try:
-            self.whisper_model = whisper.load_model(model_size, device=self.device)
+            # Use custom models directory
+            model_path = get_model_path("whisper", model_size)
+            print(f"  Model path: {model_path}")
+            
+            # Whisper's load_model accepts download_root parameter
+            self.whisper_model = whisper.load_model(
+                model_size, 
+                device=self.device,
+                download_root=str(model_path)
+            )
+            
+            # Model loaded successfully - mark as downloaded
+            if model_needs_download:
+                download_complete = {
+                    'type': 'progress',
+                    'step': 'model_downloaded',
+                    'status': f'Whisper model ({model_size}) downloaded successfully',
+                    'progress': 5,
+                    'model_size': model_size,
+                    'model_type': 'whisper',  # Explicitly mark as Whisper model
+                    'downloading': False
+                }
+                print(json.dumps(download_complete), flush=True)
         except Exception as e:
             if "SSL" in str(e) or "CERTIFICATE" in str(e).upper():
                 print("\n✗ SSL Certificate Error!")
@@ -66,6 +140,46 @@ class WhisperStrategy(TranscriptionStrategy):
         
         # Initialize diarization pipeline
         self._init_diarization()
+    
+    def _check_model_exists(self, model_size: str, model_type: str) -> bool:
+        """
+        Check if model exists in cache.
+        
+        Args:
+            model_size: Model size (e.g., 'base', 'large-v3')
+            model_type: Model type ('whisper' or 'faster-whisper')
+            
+        Returns:
+            True if model needs to be downloaded, False if it exists
+        """
+        try:
+            if model_type == "whisper":
+                # Check custom models directory
+                model_path = get_model_path("whisper", model_size)
+                model_file = model_path / f"{model_size}.pt"
+                return not model_file.exists()
+            elif model_type == "faster-whisper":
+                import os
+                # Faster-Whisper stores models in Hugging Face cache
+                # Pattern: ~/.cache/huggingface/hub/models--guillaumekln--faster-whisper-{model_size}
+                cache_dir = os.path.expanduser("~/.cache/huggingface/hub")
+                # Faster-Whisper uses a specific model identifier format
+                model_identifier = f"guillaumekln--faster-whisper-{model_size}"
+                model_dir = os.path.join(cache_dir, f"models--{model_identifier.replace('--', '--')}")
+                
+                # Check if model directory exists and contains model files
+                if os.path.exists(model_dir):
+                    # Check for common Faster-Whisper model files
+                    for root, dirs, files in os.walk(model_dir):
+                        # Look for model files (typically .bin or similar)
+                        if any(f.endswith(('.bin', '.safetensors')) for f in files):
+                            return False  # Model exists
+                    # Directory exists but no model files found
+                    return True
+                return True  # Model directory doesn't exist, needs download
+        except Exception:
+            # If we can't check, assume download is needed
+            return True
     
     def _init_diarization(self):
         """Initialize speaker diarization pipeline."""
@@ -323,21 +437,105 @@ class FasterWhisperStrategy(TranscriptionStrategy):
         if compute_type == "auto":
             compute_type = "float16" if device == "cuda" else "int8"
         
+        # Check if model needs to be downloaded
+        import json
+        
+        model_needs_download = self._check_model_exists(model_size, "faster-whisper")
+        
+        if model_needs_download:
+            # Send download progress update
+            download_update = {
+                'type': 'progress',
+                'step': 'downloading_model',
+                'status': f'Downloading Faster-Whisper model ({model_size})...',
+                'progress': 0,
+                'model_size': model_size,
+                'model_type': 'faster-whisper',  # Explicitly mark as Faster-Whisper model
+                'downloading': True
+            }
+            print(json.dumps(download_update), flush=True)
+        else:
+            # Model exists, send loading update
+            loading_update = {
+                'type': 'progress',
+                'step': 'loading_model',
+                'status': f'Loading Faster-Whisper model ({model_size})...',
+                'progress': 2,
+                'model_size': model_size,
+                'model_type': 'faster-whisper',
+                'downloading': False
+            }
+            print(json.dumps(loading_update), flush=True)
+        
         print(f"Status: Loading Faster-Whisper model ({model_size})...")
         print(f"  Device: {device}, Compute type: {compute_type}")
         
         try:
+            # Use custom models directory
+            model_path = get_model_path("faster-whisper", model_size)
+            print(f"  Model path: {model_path}")
+            
+            # Faster-Whisper accepts download_root parameter
             self.whisper_model = WhisperModel(
                 model_size, 
                 device=device, 
-                compute_type=compute_type
+                compute_type=compute_type,
+                download_root=str(model_path)
             )
+            
+            # Model loaded successfully - mark as downloaded
+            if model_needs_download:
+                download_complete = {
+                    'type': 'progress',
+                    'step': 'model_downloaded',
+                    'status': f'Faster-Whisper model ({model_size}) downloaded successfully',
+                    'progress': 5,
+                    'model_size': model_size,
+                    'model_type': 'faster-whisper',  # Explicitly mark as Faster-Whisper model
+                    'downloading': False
+                }
+                print(json.dumps(download_complete), flush=True)
         except Exception as e:
             print(f"\n✗ Error loading Faster-Whisper model: {e}")
             raise
         
         # Initialize diarization (same as WhisperStrategy)
         self._init_diarization()
+    
+    def _check_model_exists(self, model_size: str, model_type: str) -> bool:
+        """
+        Check if model exists in cache.
+        
+        Args:
+            model_size: Model size (e.g., 'base', 'large-v3')
+            model_type: Model type ('whisper' or 'faster-whisper')
+            
+        Returns:
+            True if model needs to be downloaded, False if it exists
+        """
+        try:
+            if model_type == "faster-whisper":
+                # Check custom models directory
+                model_path = get_model_path("faster-whisper", model_size)
+                
+                # Check if model directory exists and contains model files
+                if model_path.exists():
+                    # Check for common Faster-Whisper model files
+                    for file in model_path.iterdir():
+                        if file.is_file() and file.suffix in ('.bin', '.safetensors', '.onnx', '.json'):
+                            return False  # Model exists
+                    # Directory exists but no model files found
+                    return True
+                return True  # Model directory doesn't exist, needs download
+            elif model_type == "whisper":
+                import os
+                # Whisper stores models in ~/.cache/whisper/{model_size}.pt
+                cache_dir = os.path.expanduser("~/.cache/whisper")
+                model_file = os.path.join(cache_dir, f"{model_size}.pt")
+                return not os.path.exists(model_file)
+        except Exception:
+            # If we can't check, assume download is needed
+            return True
     
     def _init_diarization(self):
         """Initialize speaker diarization pipeline."""

@@ -37,6 +37,8 @@ video.mp4
 *.pt
 *.pth
 ~/.cache/whisper/
+~/.cache/transcriber_app/
+transcriber/models/
 
 # OS
 .DS_Store

@@ -101,6 +101,15 @@
                 
                 <label class="flex flex-col w-full">
                   <p class="text-gray-800 dark:text-white text-sm font-medium leading-normal pb-1.5">Transcription Mode</p>
+                  <select id="outputMode" class="form-select flex w-full min-w-0 flex-1 resize-none overflow-hidden rounded-lg text-gray-900 dark:text-white focus:outline-0 focus:ring-2 focus:ring-primary/50 border border-gray-300 dark:border-[#3b4354] bg-background-light dark:bg-[#1c1f27] focus:border-primary h-10 placeholder:text-gray-400 dark:placeholder:text-[#9da6b9] px-3 py-2 text-sm font-normal leading-normal">
+                    <option value="raw">Raw (Verbatim)</option>
+                    <option value="fluent" disabled>Fluent (Spelling Corrected) - Coming Soon</option>
+                  </select>
+                  <p class="text-xs text-gray-500 dark:text-gray-400 mt-1">Raw: exact transcription as spoken</p>
+                </label>
+
+                <label class="flex flex-col w-full">
+                  <p class="text-gray-800 dark:text-white text-sm font-medium leading-normal pb-1.5">Transcription Model</p>
                   <select id="transcriptionMode" class="form-select flex w-full min-w-0 flex-1 resize-none overflow-hidden rounded-lg text-gray-900 dark:text-white focus:outline-0 focus:ring-2 focus:ring-primary/50 border border-gray-300 dark:border-[#3b4354] bg-background-light dark:bg-[#1c1f27] focus:border-primary h-10 placeholder:text-gray-400 dark:placeholder:text-[#9da6b9] px-3 py-2 text-sm font-normal leading-normal">
                     <option value="whisper">Whisper</option>
                     <option value="faster-whisper">Faster-Whisper ⚡</option>
@@ -132,12 +141,13 @@
                 </label>
 
                 <label class="flex flex-col w-full">
-                  <p class="text-gray-800 dark:text-white text-sm font-medium leading-normal pb-1.5">Transcription Model</p>
+                  <p class="text-gray-800 dark:text-white text-sm font-medium leading-normal pb-1.5">Model Size</p>
                   <select id="modelSelect" class="form-select flex w-full min-w-0 flex-1 resize-none overflow-hidden rounded-lg text-gray-900 dark:text-white focus:outline-0 focus:ring-2 focus:ring-primary/50 border border-gray-300 dark:border-[#3b4354] bg-background-light dark:bg-[#1c1f27] focus:border-primary h-10 placeholder:text-gray-400 dark:placeholder:text-[#9da6b9] px-3 py-2 text-sm font-normal leading-normal">
-                    <option value="base">Base (Fast, Good Accuracy)</option>
-                    <option value="small">Small (Better Accuracy)</option>
-                    <option value="medium">Medium (Best Balance)</option>
-                    <option value="large">Large (Best Accuracy, Slowest)</option>
+                    <!-- Options will be populated dynamically based on Transcription Model selection -->
+                    <option value="base">Base</option>
+                    <option value="small">Small</option>
+                    <option value="medium">Medium</option>
+                    <option value="large">Large</option>
                   </select>
                 </label>
 
@@ -306,7 +316,7 @@
         <div id="tab-models" class="settings-tab-content">
           <div class="flex items-center justify-between mb-4">
             <div>
-              <h3 class="text-lg font-bold text-gray-900 dark:text-white">Whisper Models</h3>
+              <h3 class="text-lg font-bold text-gray-900 dark:text-white">Downloaded Models</h3>
               <p class="text-sm text-gray-500 dark:text-gray-400 mt-1">Downloaded models are cached locally and can be used offline.</p>
             </div>
             <button id="refreshModelsBtn" class="flex items-center gap-2 px-3 py-1.5 text-xs font-medium text-gray-600 dark:text-gray-400 hover:text-gray-900 dark:hover:text-white bg-gray-100 dark:bg-[#282e39] rounded-lg hover:bg-gray-200 dark:hover:bg-[#3b4354] transition-colors">
@@ -314,12 +324,38 @@
               Refresh
             </button>
           </div>
-          <div class="bg-gray-50 dark:bg-[#1c1f27] rounded-lg p-4">
-            <div id="whisperModelsList" class="space-y-2">
-              <div class="flex items-center justify-between p-3 bg-white dark:bg-background-dark rounded-lg">
-                <div class="flex items-center gap-3">
-                  <span class="material-symbols-outlined text-primary">hourglass_empty</span>
-                  <span class="text-sm text-gray-600 dark:text-gray-400">Loading models...</span>
+          
+          <!-- Whisper Models Section -->
+          <div class="mb-6">
+            <h4 class="text-sm font-semibold text-gray-900 dark:text-white mb-3 flex items-center gap-2">
+              <span class="material-symbols-outlined text-blue-500" style="font-size: 18px;">mic</span>
+              Whisper Models
+            </h4>
+            <div class="bg-gray-50 dark:bg-[#1c1f27] rounded-lg p-4">
+              <div id="whisperModelsList" class="space-y-2">
+                <div class="flex items-center justify-between p-3 bg-white dark:bg-background-dark rounded-lg">
+                  <div class="flex items-center gap-3">
+                    <span class="material-symbols-outlined text-primary">hourglass_empty</span>
+                    <span class="text-sm text-gray-600 dark:text-gray-400">Loading models...</span>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+          
+          <!-- Faster-Whisper Models Section -->
+          <div>
+            <h4 class="text-sm font-semibold text-gray-900 dark:text-white mb-3 flex items-center gap-2">
+              <span class="material-symbols-outlined text-green-500" style="font-size: 18px;">bolt</span>
+              Faster-Whisper Models
+            </h4>
+            <div class="bg-gray-50 dark:bg-[#1c1f27] rounded-lg p-4">
+              <div id="fasterWhisperModelsList" class="space-y-2">
+                <div class="flex items-center justify-between p-3 bg-white dark:bg-background-dark rounded-lg">
+                  <div class="flex items-center gap-3">
+                    <span class="material-symbols-outlined text-primary">hourglass_empty</span>
+                    <span class="text-sm text-gray-600 dark:text-gray-400">Loading models...</span>
+                  </div>
                 </div>
               </div>
             </div>

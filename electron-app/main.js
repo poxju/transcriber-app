@@ -191,7 +191,8 @@ function handleTranscriptionProcess(pythonProcess, event, options, resolve, reje
         
         // Handle progress updates
         if (parsed.type === 'progress') {
-          event.sender.send('transcription-progress', parsed.message || '');
+          // Send the entire JSON object as a string so renderer can parse it
+          event.sender.send('transcription-progress', JSON.stringify(parsed));
         }
         
         // Handle final result
@@ -397,38 +398,78 @@ faster_whisper_models = ['tiny', 'base', 'small', 'medium', 'large-v2', 'large-v
 
 downloaded = []
 
-# Check Whisper cache directory
+# Check custom models directory first: .cache/transcriber_app/models/
+models_dir = Path.home() / '.cache' / 'transcriber_app' / 'models'
+
+if models_dir.exists():
+    for model in whisper_models:
+        model_dir = models_dir / f'whisper-{model}'
+        model_file = model_dir / f'{model}.pt'
+        if model_file.exists() and model_file.is_file():
+            try:
+                size = os.path.getsize(model_file)
+                size_mb = size / (1024 * 1024)
+                if size_mb > 1024:
+                    size_str = f'{size_mb / 1024:.2f} GB'
+                else:
+                    size_str = f'{size_mb:.2f} MB'
+                downloaded.append({
+                    'name': model,
+                    'type': 'whisper',
+                    'size': size_str
+                })
+            except (OSError, FileNotFoundError) as e:
+                pass
+
+# Also check old cache directory for backward compatibility
 cache_dir = Path.home() / '.cache' / 'whisper'
 if cache_dir.exists():
     for model in whisper_models:
+        # Skip if already found in new location
+        if any(m['name'] == model for m in downloaded):
+            continue
         model_file = cache_dir / f'{model}.pt'
-        if model_file.exists():
-            size = os.path.getsize(model_file)
-            size_mb = size / (1024 * 1024)
-            if size_mb > 1024:
-                size_str = f'{size_mb / 1024:.2f} GB'
-            else:
-                size_str = f'{size_mb:.2f} MB'
-            downloaded.append({
-                'name': model,
-                'type': 'whisper',
-                'size': size_str
-            })
+        if model_file.exists() and model_file.is_file():
+            try:
+                size = os.path.getsize(model_file)
+                size_mb = size / (1024 * 1024)
+                if size_mb > 1024:
+                    size_str = f'{size_mb / 1024:.2f} GB'
+                else:
+                    size_str = f'{size_mb:.2f} MB'
+                downloaded.append({
+                    'name': model,
+                    'type': 'whisper',
+                    'size': size_str
+                })
+            except (OSError, FileNotFoundError) as e:
+                # Skip files that can't be accessed
+                continue
 
-# Check Faster-Whisper / CTranslate2 cache directory
-fw_cache_dir = Path.home() / '.cache' / 'huggingface' / 'hub'
-if fw_cache_dir.exists():
+# Check custom models directory for Faster-Whisper models
+if models_dir.exists():
     for model in faster_whisper_models:
-        # Check for various possible model directory patterns
-        for prefix in ['models--Systran--faster-whisper-', 'models--guillaumekln--faster-whisper-']:
-            model_dir = fw_cache_dir / f'{prefix}{model}'
-            if model_dir.exists():
-                # Calculate total size of model directory
-                total_size = 0
-                for root, dirs, files in os.walk(model_dir):
-                    for f in files:
-                        fp = os.path.join(root, f)
-                        total_size += os.path.getsize(fp)
+        # Skip if already found
+        if any(m['name'] == model and m['type'] == 'faster-whisper' for m in downloaded):
+            continue
+        model_dir = models_dir / f'faster-whisper-{model}'
+        if model_dir.exists():
+            # Calculate total size of model directory
+            total_size = 0
+            file_count = 0
+            for root, dirs, files in os.walk(model_dir):
+                for f in files:
+                    fp = os.path.join(root, f)
+                    try:
+                        if os.path.exists(fp) and os.path.isfile(fp):
+                            total_size += os.path.getsize(fp)
+                            file_count += 1
+                    except (OSError, FileNotFoundError) as e:
+                        # Skip files that can't be accessed
+                        continue
+            
+            # Only add if we found at least one file (model is actually downloaded)
+            if file_count > 0 and total_size > 0:
                 size_mb = total_size / (1024 * 1024)
                 if size_mb > 1024:
                     size_str = f'{size_mb / 1024:.2f} GB'
@@ -439,7 +480,6 @@ if fw_cache_dir.exists():
                     'type': 'faster-whisper',
                     'size': size_str
                 })
-                break
 
 print(json.dumps(downloaded))
 `;
@@ -574,10 +614,14 @@ import json
 import sys
 from pathlib import Path
 
+# Get models cache directory
+models_dir = Path.home() / '.cache' / 'transcriber_app' / 'models'
+
 info = {
     'pythonVersion': sys.version.split()[0],
-    'whisperCacheDir': str(Path.home() / '.cache' / 'whisper'),
+    'whisperCacheDir': str(models_dir),
     'hfCacheDir': str(Path.home() / '.cache' / 'huggingface' / 'hub'),
+    'modelsDir': str(models_dir),
     'gpuAvailable': False,
     'gpuDevice': 'CPU only',
     'gpuName': None
@@ -920,22 +964,71 @@ ipcMain.handle('read-document', async (event, filePath) => {
   }
 });
 
+// Helper function to calculate directory size
+function getDirSize(dirPath) {
+  let totalSize = 0;
+  try {
+    const files = fs.readdirSync(dirPath);
+    for (const file of files) {
+      const filePath = path.join(dirPath, file);
+      const stats = fs.statSync(filePath);
+      if (stats.isDirectory()) {
+        totalSize += getDirSize(filePath);
+      } else {
+        totalSize += stats.size;
+      }
+    }
+  } catch (err) {
+    // Ignore errors
+  }
+  return totalSize;
+}
+
 // Delete Whisper model
 ipcMain.handle('delete-whisper-model', async (event, modelName) => {
   try {
-    const cacheDir = path.join(os.homedir(), '.cache', 'whisper');
-    const modelFile = path.join(cacheDir, `${modelName}.pt`);
+    // Use custom models directory: .cache/transcriber_app/models/whisper-{modelName}/
+    const modelsDir = path.join(os.homedir(), '.cache', 'transcriber_app', 'models');
+    const modelDir = path.join(modelsDir, `whisper-${modelName}`);
     
-    if (fs.existsSync(modelFile)) {
-      fs.unlinkSync(modelFile);
+    if (fs.existsSync(modelDir)) {
+      fs.rmSync(modelDir, { recursive: true, force: true });
       return { success: true, message: `Model ${modelName} deleted successfully` };
-    } else {
-      return { success: false, error: `Model ${modelName} not found` };
     }
+    
+    // Also check old cache directory for backward compatibility
+    const oldCacheDir = path.join(os.homedir(), '.cache', 'whisper');
+    const oldModelFile = path.join(oldCacheDir, `${modelName}.pt`);
+    if (fs.existsSync(oldModelFile)) {
+      fs.unlinkSync(oldModelFile);
+      return { success: true, message: `Model ${modelName} deleted successfully (from old cache)` };
+    }
+    
+    return { success: false, error: `Model ${modelName} not found` };
   } catch (error) {
     return { success: false, error: error.message };
   }
 });
+
+// Helper function to calculate directory size
+function getDirSize(dirPath) {
+  let totalSize = 0;
+  try {
+    const files = fs.readdirSync(dirPath);
+    for (const file of files) {
+      const filePath = path.join(dirPath, file);
+      const stats = fs.statSync(filePath);
+      if (stats.isDirectory()) {
+        totalSize += getDirSize(filePath);
+      } else {
+        totalSize += stats.size;
+      }
+    }
+  } catch (err) {
+    // Ignore errors
+  }
+  return totalSize;
+}
 
 // Clear cache
 ipcMain.handle('clear-cache', async (event, cacheType) => {
@@ -944,11 +1037,39 @@ ipcMain.handle('clear-cache', async (event, cacheType) => {
     let totalSize = 0;
     
     if (cacheType === 'whisper' || cacheType === 'all') {
-      const whisperCacheDir = path.join(os.homedir(), '.cache', 'whisper');
-      if (fs.existsSync(whisperCacheDir)) {
-        const files = fs.readdirSync(whisperCacheDir);
+      // Use custom models directory: .cache/transcriber_app/models/
+      const modelsDir = path.join(os.homedir(), '.cache', 'transcriber_app', 'models');
+      
+      if (fs.existsSync(modelsDir)) {
+        const items = fs.readdirSync(modelsDir);
+        for (const item of items) {
+          const itemPath = path.join(modelsDir, item);
+          try {
+            const stats = fs.statSync(itemPath);
+            if (stats.isDirectory() && (item.startsWith('whisper-') || item.startsWith('faster-whisper-'))) {
+              // Delete entire model directory
+              const dirSize = getDirSize(itemPath);
+              totalSize += dirSize;
+              fs.rmSync(itemPath, { recursive: true, force: true });
+              deletedCount++;
+            } else if (stats.isFile()) {
+              // Also handle files in the models directory
+              totalSize += stats.size;
+              fs.unlinkSync(itemPath);
+              deletedCount++;
+            }
+          } catch (err) {
+            console.error(`Error deleting ${itemPath}:`, err);
+          }
+        }
+      }
+      
+      // Also clear old cache directory if it exists (for migration/backward compatibility)
+      const oldWhisperCacheDir = path.join(os.homedir(), '.cache', 'whisper');
+      if (fs.existsSync(oldWhisperCacheDir)) {
+        const files = fs.readdirSync(oldWhisperCacheDir);
         for (const file of files) {
-          const filePath = path.join(whisperCacheDir, file);
+          const filePath = path.join(oldWhisperCacheDir, file);
           try {
             const stats = fs.statSync(filePath);
             if (stats.isFile()) {

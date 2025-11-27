@@ -8,7 +8,9 @@ let state = {
   isProcessing: false,
   progressStartTime: null,
   lastProgress: 0,
-  activeInputs: new Set() // Track which inputs are currently being edited
+  activeInputs: new Set(), // Track which inputs are currently being edited
+  downloadedModels: new Map(), // Track which models are downloaded: Map<"whisper:base" | "faster-whisper:base", true>
+  modelDownloadInterval: null // Interval for animating download progress
 };
 
 // DOM Elements
@@ -47,6 +49,7 @@ const elements = {
   settingsModal: document.getElementById('settingsModal'),
   closeSettingsBtn: document.getElementById('closeSettingsBtn'),
   whisperModelsList: document.getElementById('whisperModelsList'),
+  fasterWhisperModelsList: document.getElementById('fasterWhisperModelsList'),
   diarizationInfo: document.getElementById('diarizationInfo'),
   pythonVersion: document.getElementById('pythonVersion'),
   whisperCacheDir: document.getElementById('whisperCacheDir'),
@@ -61,6 +64,7 @@ const elements = {
   hfTokenHelpBtn: document.getElementById('hfTokenHelpBtn'),
   hfTokenHelp: document.getElementById('hfTokenHelp'),
   transcriptionMode: document.getElementById('transcriptionMode'),
+  outputMode: document.getElementById('outputMode'),
   fasterWhisperNote: document.getElementById('fasterWhisperNote'),
   gcCredentialsFile: document.getElementById('gcCredentialsFile'),
   gcCredentialsPath: document.getElementById('gcCredentialsPath'),
@@ -793,10 +797,19 @@ elements.transcribeBtn.addEventListener('click', async () => {
     language = languageMap[language] || language;
   }
   
+  // Get output mode, default to 'raw' if not available or if 'fluent' is selected (not yet implemented)
+  let outputMode = 'raw';
+  if (elements.outputMode) {
+    const selectedMode = elements.outputMode.value;
+    // Only use 'raw' for now, 'fluent' is not yet implemented
+    outputMode = selectedMode === 'fluent' ? 'raw' : selectedMode;
+  }
+  
   const options = {
     videoPath: state.selectedFile,
     language: language,
     mode: transcriptionMode, // 'whisper', 'faster-whisper', or 'google-cloud'
+    outputMode: outputMode, // 'raw' or 'fluent' (fluent not yet implemented)
     model: elements.modelSelect.value,
     device: elements.deviceSelect ? elements.deviceSelect.value : 'auto',
     local: elements.diarizationSelect.value === 'local',
@@ -808,15 +821,274 @@ elements.transcribeBtn.addEventListener('click', async () => {
   
   // Listen for progress updates - update progress bar and ETA
   window.electronAPI.onTranscriptionProgress((data) => {
+    let progressData = null;
+    
+    // Try to parse as JSON first (structured progress)
+    try {
+      progressData = JSON.parse(data);
+    } catch (e) {
+      // Not JSON, treat as plain text (backward compatibility)
+      progressData = { message: data };
+    }
+    
+    // Handle structured JSON progress updates
+    if (progressData.type === 'progress' && progressData.step) {
+      const step = progressData.step;
+      const status = progressData.status || progressData.message || '';
+      const progress = progressData.progress || 0;
+      
+      // Update progress bar
+      if (progress !== undefined && progress !== null) {
+        state.lastProgress = progress;
+        elements.progressBar.style.width = `${progress}%`;
+        elements.progressPercent.textContent = `${progress}% complete`;
+      }
+      
+      // Handle specific steps
+      switch (step) {
+        case 'downloading_model':
+          // Model is downloading
+          if (elements.progressStatus) {
+            const modelSize = progressData.model_size || 'model';
+            const modelType = progressData.model_type || 'model';
+            const displayType = modelType === 'faster-whisper' ? 'Faster-Whisper' : 
+                              modelType === 'whisper' ? 'Whisper' : 'model';
+            elements.progressStatus.textContent = `Downloading ${displayType} ${modelSize} model...`;
+          }
+          // Show animated progress (10-30%)
+          if (!state.modelDownloadInterval) {
+            let progressValue = 10;
+            let increasing = true;
+            state.modelDownloadInterval = setInterval(() => {
+              if (increasing) {
+                progressValue += 2;
+                if (progressValue >= 30) {
+                  increasing = false;
+                }
+              } else {
+                progressValue -= 2;
+                if (progressValue <= 10) {
+                  increasing = true;
+                }
+              }
+              elements.progressBar.style.width = `${progressValue}%`;
+              elements.progressPercent.textContent = 'Downloading...';
+            }, 200);
+          }
+          return; // Don't process other updates while downloading
+          
+        case 'model_downloaded':
+          // Model download completed
+          if (state.modelDownloadInterval) {
+            clearInterval(state.modelDownloadInterval);
+            state.modelDownloadInterval = null;
+          }
+          if (elements.progressStatus) {
+            elements.progressStatus.textContent = status || 'Model loaded successfully';
+          }
+          // Mark model as downloaded (track by type:size)
+          if (progressData.model_size && progressData.model_type) {
+            const modelKey = `${progressData.model_type}:${progressData.model_size.toLowerCase()}`;
+            state.downloadedModels.set(modelKey, true);
+          }
+          break;
+          
+        case 'loading_model':
+          // Model is being loaded (already downloaded)
+          if (elements.progressStatus) {
+            elements.progressStatus.textContent = status;
+          }
+          // Mark model as downloaded if we have the info
+          if (progressData.model_size && progressData.model_type) {
+            const modelKey = `${progressData.model_type}:${progressData.model_size.toLowerCase()}`;
+            state.downloadedModels.set(modelKey, true);
+          }
+          break;
+          
+        case 'loading_video':
+          if (elements.progressStatus) {
+            elements.progressStatus.textContent = status;
+          }
+          break;
+          
+        case 'extracting_audio':
+          if (elements.progressStatus) {
+            elements.progressStatus.textContent = status;
+          }
+          break;
+          
+        case 'splitting_audio':
+          if (elements.progressStatus) {
+            elements.progressStatus.textContent = status;
+          }
+          if (progressData.num_chunks) {
+            elements.progressStatus.textContent = `Splitting audio into ${progressData.num_chunks} chunks...`;
+          }
+          break;
+          
+        case 'transcribing_chunk':
+          if (elements.progressStatus && progressData.chunk_num && progressData.total_chunks) {
+            elements.progressStatus.textContent = `Transcribing chunk ${progressData.chunk_num}/${progressData.total_chunks}...`;
+          }
+          break;
+          
+        case 'transcribing_audio':
+          if (elements.progressStatus) {
+            elements.progressStatus.textContent = status;
+          }
+          break;
+          
+        case 'identifying_speakers':
+          if (elements.progressStatus) {
+            if (progressData.chunk_num && progressData.total_chunks) {
+              elements.progressStatus.textContent = `Identifying speakers in chunk ${progressData.chunk_num}/${progressData.total_chunks}...`;
+            } else {
+              elements.progressStatus.textContent = status;
+            }
+          }
+          break;
+          
+        case 'combining_chunks':
+          if (elements.progressStatus) {
+            elements.progressStatus.textContent = status;
+          }
+          break;
+          
+        case 'merging_segments':
+          if (elements.progressStatus) {
+            elements.progressStatus.textContent = status;
+          }
+          break;
+          
+        case 'saving_files':
+          if (elements.progressStatus) {
+            const formats = progressData.formats || ['txt', 'docx'];
+            elements.progressStatus.textContent = `Saving transcription files (${formats.join(', ').toUpperCase()})...`;
+          }
+          break;
+          
+        case 'cleaning_up':
+          if (elements.progressStatus) {
+            elements.progressStatus.textContent = status;
+          }
+          break;
+          
+        case 'completed':
+          if (elements.progressStatus) {
+            elements.progressStatus.textContent = status;
+          }
+          if (state.modelDownloadInterval) {
+            clearInterval(state.modelDownloadInterval);
+            state.modelDownloadInterval = null;
+          }
+          break;
+          
+        default:
+          // Generic progress update
+          if (elements.progressStatus && status) {
+            elements.progressStatus.textContent = status;
+          }
+      }
+      
+      // Calculate ETA
+      if (progress > 0 && progress < 100) {
+        const elapsed = (Date.now() - state.progressStartTime) / 1000; // seconds
+        if (elapsed > 0) {
+          const rate = progress / elapsed; // percent per second
+          const remaining = 100 - progress;
+          const etaSeconds = remaining / rate;
+          
+          if (etaSeconds < 60) {
+            elements.progressETA.textContent = `ETA: ${Math.ceil(etaSeconds)} seconds`;
+          } else {
+            const etaMinutes = Math.ceil(etaSeconds / 60);
+            elements.progressETA.textContent = `ETA: ${etaMinutes} minute${etaMinutes > 1 ? 's' : ''}`;
+          }
+        }
+      } else if (progress >= 100) {
+        elements.progressETA.textContent = 'Completed!';
+      }
+      
+      return; // Processed structured JSON, exit early
+    }
+    
+    // Fallback: Handle plain text messages (backward compatibility)
+    const textData = progressData.message || data;
+    
+    // Check for model downloading (legacy text format)
+    const modelLoadingMatch = textData.match(/Loading\s+(Whisper|Faster-Whisper)\s+model\s+\(([^)]+)\)/i);
+    if (modelLoadingMatch) {
+      const modelTypeText = modelLoadingMatch[1].trim().toLowerCase();
+      const modelSize = modelLoadingMatch[2].trim();
+      // Determine model type from text
+      const modelType = modelTypeText.includes('faster') ? 'faster-whisper' : 'whisper';
+      const modelKey = `${modelType}:${modelSize.toLowerCase()}`;
+      
+      // Check if model is already downloaded (check by type:size key)
+      const isDownloaded = state.downloadedModels.has(modelKey) ||
+                          state.downloadedModels.has(`${modelType}:${modelSize}`) ||
+                          (modelSize.toLowerCase() === 'large' && (
+                            state.downloadedModels.has(`${modelType}:large-v2`) || 
+                            state.downloadedModels.has(`${modelType}:large-v3`)
+                          ));
+      
+      if (!isDownloaded) {
+        // Model is downloading - show loading bar
+        if (elements.progressStatus) {
+          elements.progressStatus.textContent = `${modelSize} downloading...`;
+        }
+        // Show indeterminate progress (animate between 10-30%)
+        if (!state.modelDownloadInterval) {
+          let progressValue = 10;
+          let increasing = true;
+          state.modelDownloadInterval = setInterval(() => {
+            if (increasing) {
+              progressValue += 2;
+              if (progressValue >= 30) {
+                increasing = false;
+              }
+            } else {
+              progressValue -= 2;
+              if (progressValue <= 10) {
+                increasing = true;
+              }
+            }
+            elements.progressBar.style.width = `${progressValue}%`;
+            elements.progressPercent.textContent = 'Downloading...';
+          }, 200);
+        }
+        return; // Don't process other progress updates while downloading
+      } else {
+        // Model is already downloaded, just loading
+        if (elements.progressStatus) {
+          elements.progressStatus.textContent = `Loading ${modelSize} model...`;
+        }
+        if (state.lastProgress < 5) {
+          elements.progressBar.style.width = '5%';
+          elements.progressPercent.textContent = 'Loading model...';
+        }
+      }
+    }
+    
+    // Clear download interval if we're past the loading stage
+    if (state.modelDownloadInterval && 
+        (textData.includes('Status:') || textData.includes('Processing') || textData.includes('Transcribing') || textData.match(/\d+%/))) {
+      clearInterval(state.modelDownloadInterval);
+      state.modelDownloadInterval = null;
+    }
+    
     // Extract status messages (e.g., "Status: Processing audio...")
-    const statusMatch = data.match(/Status:\s*(.+?)(?:\n|$)/i);
+    const statusMatch = textData.match(/Status:\s*(.+?)(?:\n|$)/i);
     if (statusMatch && elements.progressStatus) {
       const statusText = statusMatch[1].trim();
-      elements.progressStatus.textContent = statusText;
+      // Don't override download status unless it's a different stage
+      if (!statusText.toLowerCase().includes('loading') && !statusText.toLowerCase().includes('downloading')) {
+        elements.progressStatus.textContent = statusText;
+      }
     }
     
     // Extract elapsed time from status (e.g., "Status: Processing audio... (2m 30s elapsed)")
-    const elapsedMatch = data.match(/\((\d+)m\s*(\d+)s\s*elapsed\)/i);
+    const elapsedMatch = textData.match(/\((\d+)m\s*(\d+)s\s*elapsed\)/i);
     if (elapsedMatch && elements.progressETA) {
       const minutes = parseInt(elapsedMatch[1]);
       const seconds = parseInt(elapsedMatch[2]);
@@ -824,7 +1096,7 @@ elements.transcribeBtn.addEventListener('click', async () => {
     }
     
     // Extract percentage from progress data (e.g., "37%", "100%")
-    const progressMatch = data.match(/(\d+)%/);
+    const progressMatch = textData.match(/(\d+)%/);
     if (progressMatch) {
       const percent = parseInt(progressMatch[1]);
       state.lastProgress = percent;
@@ -851,8 +1123,8 @@ elements.transcribeBtn.addEventListener('click', async () => {
     }
     
     // Handle chunk progress (e.g., "Processing chunk 1/3")
-    if (data.includes('chunk')) {
-      const chunkMatch = data.match(/chunk (\d+)\/(\d+)/);
+    if (textData.includes('chunk')) {
+      const chunkMatch = textData.match(/chunk (\d+)\/(\d+)/);
       if (chunkMatch) {
         const current = parseInt(chunkMatch[1]);
         const total = parseInt(chunkMatch[2]);
@@ -879,23 +1151,23 @@ elements.transcribeBtn.addEventListener('click', async () => {
     }
     
     // Handle status messages for Google Cloud (even without percentage)
-    if (data.includes('Status:') || data.includes('Uploading') || data.includes('Processing') || data.includes('Waiting')) {
+    if (textData.includes('Status:') || textData.includes('Uploading') || textData.includes('Processing') || textData.includes('Waiting')) {
       // Update status text if we have a status message
       if (statusMatch && elements.progressStatus) {
         // Status already updated above
       } else if (elements.progressStatus) {
         // Extract any meaningful status from the data
-        if (data.includes('Uploading')) {
+        if (textData.includes('Uploading')) {
           elements.progressStatus.textContent = 'Uploading audio to Google Cloud Storage...';
-        } else if (data.includes('Waiting for operation')) {
+        } else if (textData.includes('Waiting for operation')) {
           elements.progressStatus.textContent = 'Waiting for Google Cloud to process audio...';
-        } else if (data.includes('Processing')) {
+        } else if (textData.includes('Processing')) {
           elements.progressStatus.textContent = 'Processing transcription...';
         }
       }
       
       // Show indeterminate progress for long operations
-      if (data.includes('Waiting for operation') || data.includes('Processing audio')) {
+      if (textData.includes('Waiting for operation') || textData.includes('Processing audio')) {
         // Keep progress bar at a reasonable level to show activity
         if (state.lastProgress < 50) {
           elements.progressBar.style.width = '50%';
@@ -905,7 +1177,7 @@ elements.transcribeBtn.addEventListener('click', async () => {
     }
     
     // Handle initial stages (show minimal progress)
-    if (data.includes('Loading Whisper model') || data.includes('Extracting audio') || data.includes('SPEAKER DIARIZATION')) {
+    if (textData.includes('Extracting audio') || textData.includes('SPEAKER DIARIZATION')) {
       if (state.lastProgress < 5) {
         elements.progressBar.style.width = '5%';
         elements.progressPercent.textContent = 'Initializing...';
@@ -959,6 +1231,13 @@ elements.transcribeBtn.addEventListener('click', async () => {
     state.isProcessing = false;
     elements.transcribeBtn.disabled = false;
     elements.transcribeBtnText.textContent = 'Transcribe';
+    
+    // Clear download interval if still running
+    if (state.modelDownloadInterval) {
+      clearInterval(state.modelDownloadInterval);
+      state.modelDownloadInterval = null;
+    }
+    
     window.electronAPI.removeTranscriptionProgressListener();
   }
 });
@@ -1765,6 +2044,16 @@ async function deleteModel(modelName) {
   try {
     const result = await window.electronAPI.deleteWhisperModel(modelName);
     if (result.success) {
+      // Remove from downloaded models map (Whisper models)
+      state.downloadedModels.delete(`whisper:${modelName.toLowerCase()}`);
+      // Also remove normalized names
+      if (modelName === 'large-v2' || modelName === 'large-v3') {
+        state.downloadedModels.delete('whisper:large');
+      }
+      // Update model size dropdown
+      if (elements.transcriptionMode && elements.modelSelect) {
+        updateModelSizeOptions(elements.transcriptionMode.value);
+      }
       // Reload models list
       await loadSettingsInfo();
     } else {
@@ -1817,6 +2106,65 @@ async function clearCache(cacheType) {
   }
 }
 
+// Update model size dropdown options with download status
+function updateModelSizeOptions(mode) {
+  if (!elements.modelSelect) return;
+  
+  const currentModel = elements.modelSelect.value;
+  let options = [];
+  
+  if (mode === 'faster-whisper') {
+    options = [
+      { value: 'tiny', label: 'Tiny' },
+      { value: 'base', label: 'Base' },
+      { value: 'small', label: 'Small' },
+      { value: 'medium', label: 'Medium' },
+      { value: 'large-v2', label: 'Large v2' },
+      { value: 'large-v3', label: 'Large v3' }
+    ];
+  } else if (mode === 'whisper') {
+    options = [
+      { value: 'base', label: 'Base' },
+      { value: 'small', label: 'Small' },
+      { value: 'medium', label: 'Medium' },
+      { value: 'large', label: 'Large' }
+    ];
+  } else if (mode === 'google-cloud') {
+    options = [
+      { value: 'base', label: 'Base' }
+    ];
+  }
+  
+  // Build options HTML with download status
+  // Determine model type based on current transcription mode
+  const currentMode = elements.transcriptionMode ? elements.transcriptionMode.value : 'whisper';
+  const modelType = currentMode === 'faster-whisper' ? 'faster-whisper' : 'whisper';
+  
+  elements.modelSelect.innerHTML = options.map(opt => {
+    // Check if model is downloaded for the current model type
+    const modelKey = `${modelType}:${opt.value.toLowerCase()}`;
+    const isDownloaded = state.downloadedModels.has(modelKey) || 
+                        state.downloadedModels.has(`${modelType}:${opt.value}`) ||
+                        (opt.value.toLowerCase() === 'large' && (
+                          state.downloadedModels.has(`${modelType}:large-v2`) ||
+                          state.downloadedModels.has(`${modelType}:large-v3`)
+                        ));
+    const statusIcon = isDownloaded ? '✓' : '⬇';
+    const statusText = isDownloaded ? 'Ready' : 'Download Required';
+    return `<option value="${opt.value}">${opt.label} ${statusIcon} ${statusText}</option>`;
+  }).join('');
+  
+  // Try to restore previous selection or default to base
+  const optionValues = options.map(o => o.value);
+  if (optionValues.includes(currentModel)) {
+    elements.modelSelect.value = currentModel;
+  } else if (optionValues.includes('base')) {
+    elements.modelSelect.value = 'base';
+  } else if (optionValues.length > 0) {
+    elements.modelSelect.value = optionValues[0];
+  }
+}
+
 async function loadSettingsInfo() {
   try {
     console.log('Loading settings info...');
@@ -1856,22 +2204,49 @@ async function loadSettingsInfo() {
         </div>
       `;
     }
+    if (elements.fasterWhisperModelsList) {
+      elements.fasterWhisperModelsList.innerHTML = `
+        <div class="flex items-center justify-between p-3 bg-white dark:bg-background-dark rounded-lg">
+          <div class="flex items-center gap-3">
+            <span class="material-symbols-outlined text-red-500">error</span>
+            <span class="text-sm text-red-600 dark:text-red-400">Error loading models: ${error.message}</span>
+          </div>
+        </div>
+      `;
+    }
   }
 }
 
 function displayWhisperModels(modelsInfo) {
-  if (!elements.whisperModelsList) return;
+  if (!elements.whisperModelsList || !elements.fasterWhisperModelsList) return;
   
-  if (!modelsInfo || modelsInfo.length === 0) {
-    elements.whisperModelsList.innerHTML = `
-      <div class="flex items-center justify-between p-3 bg-white dark:bg-background-dark rounded-lg">
-        <div class="flex items-center gap-3">
-          <span class="material-symbols-outlined text-gray-400">info</span>
-          <span class="text-sm text-gray-600 dark:text-gray-400">No models downloaded yet</span>
-        </div>
-      </div>
-    `;
-    return;
+  // Separate models by type
+  const whisperModels = [];
+  const fasterWhisperModels = [];
+  
+  if (modelsInfo && Array.isArray(modelsInfo)) {
+    modelsInfo.forEach(model => {
+      const modelType = model.type || 'whisper';
+      const modelKey = `${modelType}:${model.name.toLowerCase()}`;
+      state.downloadedModels.set(modelKey, true);
+      
+      // Also add normalized names for whisper mode (large-v2, large-v3 -> large)
+      if (modelType === 'whisper' && (model.name === 'large-v2' || model.name === 'large-v3')) {
+        state.downloadedModels.set('whisper:large', true);
+      }
+      
+      // Separate by type
+      if (modelType === 'faster-whisper') {
+        fasterWhisperModels.push(model);
+      } else {
+        whisperModels.push(model);
+      }
+    });
+  }
+  
+  // Update model size dropdown if it exists
+  if (elements.transcriptionMode && elements.modelSelect) {
+    updateModelSizeOptions(elements.transcriptionMode.value);
   }
 
   const modelSizes = {
@@ -1894,24 +2269,24 @@ function displayWhisperModels(modelsInfo) {
     'large-v3': 'Best accuracy (v3)'
   };
   
-  const typeColors = {
-    'whisper': 'bg-blue-100 dark:bg-blue-900/30 text-blue-700 dark:text-blue-400',
-    'faster-whisper': 'bg-green-100 dark:bg-green-900/30 text-green-700 dark:text-green-400'
-  };
-  
-  const typeLabels = {
-    'whisper': 'Whisper',
-    'faster-whisper': 'Faster ⚡'
-  };
-
-  elements.whisperModelsList.innerHTML = modelsInfo.map(model => `
+  // Display Whisper models
+  if (whisperModels.length === 0) {
+    elements.whisperModelsList.innerHTML = `
+      <div class="flex items-center justify-between p-3 bg-white dark:bg-background-dark rounded-lg">
+        <div class="flex items-center gap-3">
+          <span class="material-symbols-outlined text-gray-400">info</span>
+          <span class="text-sm text-gray-600 dark:text-gray-400">No Whisper models downloaded yet</span>
+        </div>
+      </div>
+    `;
+  } else {
+    elements.whisperModelsList.innerHTML = whisperModels.map(model => `
     <div class="flex items-center justify-between p-3 bg-white dark:bg-background-dark rounded-lg border border-gray-200 dark:border-[#282e39]">
       <div class="flex items-center gap-3 flex-1">
         <span class="material-symbols-outlined text-green-500">check_circle</span>
         <div class="flex-1">
           <div class="flex items-center gap-2">
             <span class="text-sm font-medium text-gray-900 dark:text-white">${model.name.toUpperCase()}</span>
-            <span class="text-xs px-2 py-0.5 ${typeColors[model.type] || typeColors['whisper']} rounded">${typeLabels[model.type] || 'Whisper'}</span>
           </div>
           <div class="text-xs text-gray-500 dark:text-gray-400 mt-1">${modelDescriptions[model.name] || 'Unknown'}</div>
         </div>
@@ -1921,12 +2296,46 @@ function displayWhisperModels(modelsInfo) {
           <div class="text-xs font-medium text-gray-900 dark:text-white">${model.size || 'Unknown'}</div>
           <div class="text-xs text-gray-500 dark:text-gray-400">${modelSizes[model.name] || ''}</div>
         </div>
-        <button class="deleteModelBtn flex items-center justify-center w-8 h-8 rounded-lg hover:bg-red-100 dark:hover:bg-red-900/30 text-red-600 dark:text-red-400 transition-colors" data-model="${model.name}" data-type="${model.type || 'whisper'}" title="Delete model">
+          <button class="deleteModelBtn flex items-center justify-center w-8 h-8 rounded-lg hover:bg-red-100 dark:hover:bg-red-900/30 text-red-600 dark:text-red-400 transition-colors" data-model="${model.name}" data-type="whisper" title="Delete model">
           <span class="material-symbols-outlined" style="font-size: 18px;">delete</span>
         </button>
       </div>
     </div>
   `).join('');
+  }
+  
+  // Display Faster-Whisper models
+  if (fasterWhisperModels.length === 0) {
+    elements.fasterWhisperModelsList.innerHTML = `
+      <div class="flex items-center justify-between p-3 bg-white dark:bg-background-dark rounded-lg">
+        <div class="flex items-center gap-3">
+          <span class="material-symbols-outlined text-gray-400">info</span>
+          <span class="text-sm text-gray-600 dark:text-gray-400">No Faster-Whisper models downloaded yet</span>
+        </div>
+      </div>
+    `;
+  } else {
+    elements.fasterWhisperModelsList.innerHTML = fasterWhisperModels.map(model => `
+      <div class="flex items-center justify-between p-3 bg-white dark:bg-background-dark rounded-lg border border-gray-200 dark:border-[#282e39]">
+        <div class="flex items-center gap-3 flex-1">
+          <span class="material-symbols-outlined text-green-500">check_circle</span>
+          <div class="flex-1">
+            <div class="flex items-center gap-2">
+              <span class="text-sm font-medium text-gray-900 dark:text-white">${model.name.toUpperCase()}</span>
+              <span class="text-xs px-2 py-0.5 bg-green-100 dark:bg-green-900/30 text-green-700 dark:text-green-400 rounded">Faster ⚡</span>
+            </div>
+            <div class="text-xs text-gray-500 dark:text-gray-400 mt-1">${modelDescriptions[model.name] || 'Unknown'}</div>
+          </div>
+        </div>
+        <div class="flex items-center gap-4">
+          <div class="text-right">
+            <div class="text-xs font-medium text-gray-900 dark:text-white">${model.size || 'Unknown'}</div>
+            <div class="text-xs text-gray-500 dark:text-gray-400">${modelSizes[model.name] || ''}</div>
+          </div>
+        </div>
+      </div>
+    `).join('');
+  }
 
   // Add delete button event listeners
   document.querySelectorAll('.deleteModelBtn').forEach(btn => {
@@ -2085,38 +2494,8 @@ if (elements.saveHFTokenBtn && elements.hfTokenInput) {
         }
       }
       
-      // Update model options based on backend
-      if (elements.modelSelect) {
-        const currentModel = elements.modelSelect.value;
-        
-        if (mode === 'faster-whisper') {
-          // Faster-whisper has additional models
-          elements.modelSelect.innerHTML = `
-            <option value="tiny">Tiny (Fastest, Lower Accuracy)</option>
-            <option value="base">Base (Fast, Good Accuracy)</option>
-            <option value="small">Small (Better Accuracy)</option>
-            <option value="medium">Medium (Best Balance)</option>
-            <option value="large-v2">Large v2 (Great Accuracy)</option>
-            <option value="large-v3">Large v3 (Best Accuracy)</option>
-          `;
-        } else if (mode === 'whisper') {
-          // Standard Whisper models
-          elements.modelSelect.innerHTML = `
-            <option value="base">Base (Fast, Good Accuracy)</option>
-            <option value="small">Small (Better Accuracy)</option>
-            <option value="medium">Medium (Best Balance)</option>
-            <option value="large">Large (Best Accuracy, Slowest)</option>
-          `;
-        }
-        
-        // Try to restore previous selection or default to base
-        const options = Array.from(elements.modelSelect.options).map(o => o.value);
-        if (options.includes(currentModel)) {
-          elements.modelSelect.value = currentModel;
-        } else if (options.includes('base')) {
-          elements.modelSelect.value = 'base';
-        }
-      }
+      // Update model size options dynamically based on selected transcription model
+      updateModelSizeOptions(mode);
       
       if (mode === 'google-cloud') {
         // Hide local-only options for Google Cloud
@@ -2351,6 +2730,30 @@ if (benchmarkElements.runBenchmarkBtn) {
 
 // Initialize
 updateSpeakerNameInputs();
+
+// Load model status on startup and update dropdown
+(async () => {
+  try {
+    const modelsInfo = await window.electronAPI.getWhisperModels();
+    if (modelsInfo && Array.isArray(modelsInfo)) {
+      modelsInfo.forEach(model => {
+        // Store Whisper models with type prefix
+        const modelKey = `whisper:${model.name.toLowerCase()}`;
+        state.downloadedModels.set(modelKey, true);
+        // Also add normalized names for whisper mode
+        if (model.name === 'large-v2' || model.name === 'large-v3') {
+          state.downloadedModels.set('whisper:large', true);
+        }
+      });
+    }
+    // Update model size dropdown with status
+    if (elements.transcriptionMode && elements.modelSelect) {
+      updateModelSizeOptions(elements.transcriptionMode.value);
+    }
+  } catch (error) {
+    console.error('Error loading model status on startup:', error);
+  }
+})();
 
 
 

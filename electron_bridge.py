@@ -30,6 +30,7 @@ def main():
         # Extract configuration
         video_path = config['videoPath']
         mode = config.get('mode', 'whisper')  # 'whisper', 'faster-whisper', 'google-cloud'
+        output_mode = config.get('outputMode', 'raw')  # 'raw' or 'fluent'
         output_dir = config.get('outputDir')
         formats = config.get('formats', ['txt', 'docx'])
         
@@ -78,7 +79,8 @@ def main():
         transcriber.process(
             video_path=video_path,
             output_dir=output_dir,
-            formats=formats
+            formats=formats,
+            transcription_mode=output_mode
         )
         
         send_progress("Transcription completed successfully!", 100)

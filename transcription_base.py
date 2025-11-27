@@ -199,9 +199,15 @@ class BaseTranscriber:
                 start_time = i * chunk_duration
                 end_time = min((i + 1) * chunk_duration, audio_duration)
                 
-                # Extract chunk
-                start_ms = int(start_time * 1000)
-                end_ms = int(end_time * 1000)
+                # Extract chunk - ensure values are within safe integer range
+                # Python int can handle large values, but pydub might have limits
+                start_ms = max(0, int(start_time * 1000))
+                end_ms = min(len(audio), int(end_time * 1000))
+                
+                # Ensure end_ms is greater than start_ms
+                if end_ms <= start_ms:
+                    end_ms = min(len(audio), start_ms + 1)
+                
                 chunk_audio = audio[start_ms:end_ms]
                 
                 # Save chunk
@@ -226,13 +232,17 @@ class BaseTranscriber:
                 end_time = min((i + 1) * chunk_duration, audio_duration)
                 duration = end_time - start_time
                 
+                # Ensure time values are reasonable (prevent overflow)
+                start_time_safe = max(0.0, min(start_time, 86400.0 * 365))  # Max 1 year
+                duration_safe = max(0.1, min(duration, 86400.0 * 365))  # Max 1 year, min 0.1s
+                
                 chunk_path = os.path.join(temp_dir, f"{base_name}_chunk_{i:03d}.wav")
                 
                 # Use ffmpeg to extract chunk
                 subprocess.run([
                     'ffmpeg', '-i', audio_path,
-                    '-ss', str(start_time),
-                    '-t', str(duration),
+                    '-ss', str(start_time_safe),
+                    '-t', str(duration_safe),
                     '-ar', '16000',
                     '-ac', '1',
                     '-y',  # Overwrite output file
@@ -272,19 +282,24 @@ class BaseTranscriber:
         if not speaker_segments:
             # No speaker diarization, just return transcription segments
             for segment in transcription['segments']:
+                # Validate and clamp segment timestamps to prevent overflow
+                seg_start = max(0.0, min(float(segment.get('start', 0.0)), 86400.0 * 365))  # Max 1 year
+                seg_end = max(seg_start, min(float(segment.get('end', seg_start)), 86400.0 * 365))  # Max 1 year, >= start
+                
                 merged_segments.append({
-                    'start': segment['start'],
-                    'end': segment['end'],
+                    'start': seg_start,
+                    'end': seg_end,
                     'speaker': 'Speaker 1',
-                    'text': segment['text'].strip()
+                    'text': segment.get('text', '').strip()
                 })
             # Still combine consecutive segments from same speaker
             return self._combine_consecutive_speakers(merged_segments)
         
         # Create speaker mapping for each time point
         for segment in transcription['segments']:
-            seg_start = segment['start']
-            seg_end = segment['end']
+            # Validate and clamp segment timestamps to prevent overflow
+            seg_start = max(0.0, min(float(segment.get('start', 0.0)), 86400.0 * 365))  # Max 1 year
+            seg_end = max(seg_start, min(float(segment.get('end', seg_start)), 86400.0 * 365))  # Max 1 year, >= start
             
             # Find which speaker(s) overlap with this segment
             speakers_in_segment = []
@@ -359,11 +374,18 @@ class BaseTranscriber:
         """
         with open(output_path, 'w', encoding='utf-8') as f:
             for segment in merged_segments:
-                speaker = segment['speaker']
-                text = segment['text']
-                start_time = self._format_time(segment['start'])
-                
-                f.write(f"[{start_time}] {speaker}: {text}\n\n")
+                try:
+                    speaker = segment.get('speaker', 'Speaker 1')
+                    text = segment.get('text', '')
+                    # Validate timestamp before formatting
+                    start_seconds = max(0.0, min(float(segment.get('start', 0.0)), 86400.0 * 365))
+                    start_time = self._format_time(start_seconds)
+                    
+                    f.write(f"[{start_time}] {speaker}: {text}\n\n")
+                except (ValueError, TypeError, OverflowError) as e:
+                    # Skip segments with invalid timestamps
+                    print(f"Warning: Skipping segment with invalid timestamp: {e}")
+                    continue
     
     def save_docx(self, merged_segments: List[Dict], output_path: str):
         """
@@ -377,39 +399,53 @@ class BaseTranscriber:
         doc.add_heading('Video Transcription', 0)
         
         for segment in merged_segments:
-            speaker = segment['speaker']
-            text = segment['text']
-            start_time = self._format_time(segment['start'])
-            
-            # Add timestamp and speaker
-            para = doc.add_paragraph()
-            para.add_run(f"[{start_time}] ").bold = True
-            speaker_run = para.add_run(f"{speaker}: ")
-            speaker_run.bold = True
-            
-            # Color-code different speakers
-            if 'Speaker 1' in speaker:
-                speaker_run.font.color.rgb = RGBColor(0, 102, 204)  # Blue
-            elif 'Speaker 2' in speaker:
-                speaker_run.font.color.rgb = RGBColor(204, 0, 102)  # Red
-            elif 'Speaker 3' in speaker:
-                speaker_run.font.color.rgb = RGBColor(0, 153, 0)  # Green
-            elif 'Speaker 4' in speaker:
-                speaker_run.font.color.rgb = RGBColor(255, 153, 0)  # Orange
-            
-            para.add_run(text)
-            doc.add_paragraph()  # Empty line between segments
+            try:
+                speaker = segment.get('speaker', 'Speaker 1')
+                text = segment.get('text', '')
+                # Validate timestamp before formatting
+                start_seconds = max(0.0, min(float(segment.get('start', 0.0)), 86400.0 * 365))
+                start_time = self._format_time(start_seconds)
+                
+                # Add timestamp and speaker
+                para = doc.add_paragraph()
+                para.add_run(f"[{start_time}] ").bold = True
+                speaker_run = para.add_run(f"{speaker}: ")
+                speaker_run.bold = True
+                
+                # Color-code different speakers
+                if 'Speaker 1' in speaker:
+                    speaker_run.font.color.rgb = RGBColor(0, 102, 204)  # Blue
+                elif 'Speaker 2' in speaker:
+                    speaker_run.font.color.rgb = RGBColor(204, 0, 102)  # Red
+                elif 'Speaker 3' in speaker:
+                    speaker_run.font.color.rgb = RGBColor(0, 153, 0)  # Green
+                elif 'Speaker 4' in speaker:
+                    speaker_run.font.color.rgb = RGBColor(255, 153, 0)  # Orange
+                
+                para.add_run(text)
+                doc.add_paragraph()  # Empty line between segments
+            except (ValueError, TypeError, OverflowError) as e:
+                # Skip segments with invalid timestamps
+                print(f"Warning: Skipping segment with invalid timestamp: {e}")
+                continue
         
         doc.save(output_path)
     
     def _format_time(self, seconds: float) -> str:
         """Format seconds to HH:MM:SS format."""
-        hours = int(seconds // 3600)
-        minutes = int((seconds % 3600) // 60)
-        secs = int(seconds % 60)
-        return f"{hours:02d}:{minutes:02d}:{secs:02d}"
+        # Clamp values to prevent overflow and ensure they're within reasonable range
+        seconds = max(0.0, min(seconds, 86400.0 * 365))  # Max 1 year (safety limit)
+        
+        try:
+            hours = int(seconds // 3600)
+            minutes = int((seconds % 3600) // 60)
+            secs = int(seconds % 60)
+            return f"{hours:02d}:{minutes:02d}:{secs:02d}"
+        except (OverflowError, ValueError) as e:
+            # Fallback for very large values
+            return f"{int(seconds // 3600):d}:{int((seconds % 3600) // 60):02d}:{int(seconds % 60):02d}"
     
-    def process(self, video_path: str, output_dir: str = None, formats: List[str] = None):
+    def process(self, video_path: str, output_dir: str = None, formats: List[str] = None, transcription_mode: str = 'raw'):
         """
         Main processing function - Template Method.
         
@@ -423,9 +459,13 @@ class BaseTranscriber:
             video_path: Path to input MP4 file
             output_dir: Directory for output files (default: same as input)
             formats: List of output formats (default: ['txt', 'docx'])
+            transcription_mode: Transcription mode - 'raw' (verbatim) or 'fluent' (spelling corrected)
         """
         if formats is None:
             formats = ['txt', 'docx']
+        
+        # Store transcription mode for potential future use
+        self.transcription_mode = transcription_mode
         
         video_path = Path(video_path)
         if not video_path.exists():
@@ -440,15 +480,15 @@ class BaseTranscriber:
         base_name = video_path.stem
         
         # Initialize progress tracker
-        with ProgressTracker(total_steps=100) as progress:
+        with ProgressTracker(total_steps=100, send_json=True) as progress:
             # Get video duration first for time estimation
-            progress.update_status("Loading video file...", 5)
+            progress.update_status("Loading video file...", 5, step='loading_video')
             video = VideoFileClip(str(video_path))
             video_duration = video.duration
             video.close()
             
             # Step 1: Load audio (extract from video)
-            progress.update_status("Extracting audio from video...", 10)
+            progress.update_status("Extracting audio from video...", 10, step='extracting_audio')
             audio_path = self.extract_audio(str(video_path), video_duration=video_duration)
             
             # List to track temporary files for cleanup
@@ -458,7 +498,12 @@ class BaseTranscriber:
                 # Step 2: Preprocess (chunking if needed)
                 if self.chunk_duration and video_duration > self.chunk_duration:
                     num_chunks = int(video_duration / self.chunk_duration) + (1 if video_duration % self.chunk_duration > 0 else 0)
-                    progress.update_status(f"Splitting audio into {num_chunks} chunks...", 15)
+                    progress.update_status(
+                        f"Splitting audio into {num_chunks} chunks...", 
+                        15, 
+                        step='splitting_audio',
+                        num_chunks=num_chunks
+                    )
                     chunks = self.split_audio_into_chunks(audio_path, self.chunk_duration, video_duration)
                     temp_files.extend([chunk_path for chunk_path, _, _ in chunks])
                     
@@ -478,7 +523,12 @@ class BaseTranscriber:
                         
                         progress.update_status(
                             f"Transcribing chunk {chunk_num}/{total_chunks} ({chunk_start/60:.1f}m - {chunk_end/60:.1f}m)...",
-                            int(chunk_progress)
+                            int(chunk_progress),
+                            step='transcribing_chunk',
+                            chunk_num=chunk_num,
+                            total_chunks=total_chunks,
+                            chunk_start=chunk_start,
+                            chunk_end=chunk_end
                         )
                         
                         chunk_duration = chunk_end - chunk_start
@@ -492,7 +542,10 @@ class BaseTranscriber:
                         
                         progress.update_status(
                             f"Identifying speakers in chunk {chunk_num}/{total_chunks}...",
-                            int(chunk_progress + progress_per_chunk * 0.6)
+                            int(chunk_progress + progress_per_chunk * 0.6),
+                            step='identifying_speakers',
+                            chunk_num=chunk_num,
+                            total_chunks=total_chunks
                         )
                         
                         # Get speaker diarization for chunk
@@ -511,7 +564,7 @@ class BaseTranscriber:
                         all_speaker_segments.extend(adjusted_speaker_segments)
                     
                     # Combine all chunks into single transcription result
-                    progress.update_status("Combining chunks...", 85)
+                    progress.update_status("Combining chunks...", 85, step='combining_chunks')
                     transcription = {
                         'text': ' '.join(seg.get('text', '') for seg in all_segments),
                         'segments': all_segments,
@@ -522,22 +575,22 @@ class BaseTranscriber:
                     
                 else:
                     # Process entire audio file without segmentation
-                    progress.update_status("Transcribing audio...", 30)
+                    progress.update_status("Transcribing audio...", 30, step='transcribing_audio')
                     # Step 3: Call model (via strategy)
                     transcription = self.strategy.transcribe(audio_path, audio_duration=video_duration)
                     
-                    progress.update_status("Identifying speakers...", 70)
+                    progress.update_status("Identifying speakers...", 70, step='identifying_speakers')
                     speaker_segments = self.strategy.get_speaker_diarization(audio_path, transcription=transcription)
                 
                 # Step 4: Postprocess (merge with speakers, save files)
-                progress.update_status("Merging transcription segments with speaker labels...", 88)
+                progress.update_status("Merging transcription segments with speaker labels...", 88, step='merging_segments')
                 merged_segments = self.merge_transcription_with_speakers(
                     transcription,
                     speaker_segments
                 )
                 
                 # Save outputs
-                progress.update_status("Saving transcription files...", 92)
+                progress.update_status("Saving transcription files...", 92, step='saving_files', formats=formats)
                 if 'txt' in formats:
                     txt_path = output_dir / f"{base_name}_transcription.txt"
                     self.save_txt(merged_segments, str(txt_path))
@@ -546,11 +599,11 @@ class BaseTranscriber:
                     docx_path = output_dir / f"{base_name}_transcription.docx"
                     self.save_docx(merged_segments, str(docx_path))
                 
-                progress.update_status("Completed!", 100)
+                progress.update_status("Completed!", 100, step='completed')
             
             finally:
                 # Clean up all temporary files
-                progress.update_status("Cleaning up temporary files...", 99)
+                progress.update_status("Cleaning up temporary files...", 99, step='cleaning_up')
                 for temp_file in temp_files:
                     if os.path.exists(temp_file):
                         try:
