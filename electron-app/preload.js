@@ -26,12 +26,5 @@ contextBridge.exposeInMainWorld('electronAPI', {
     getGCCredentials: () => ipcRenderer.invoke('get-gc-credentials'),
     selectGCCredentialsFile: () => ipcRenderer.invoke('select-gc-credentials-file'),
     saveGCCredentials: (path) => ipcRenderer.invoke('save-gc-credentials', path),
-    runBenchmark: (options) => ipcRenderer.invoke('run-benchmark', options),
-    onBenchmarkProgress: (callback) => {
-        ipcRenderer.on('benchmark-progress', (event, data) => callback(data));
-    },
-    removeBenchmarkProgressListener: () => {
-        ipcRenderer.removeAllListeners('benchmark-progress');
-    },
 });
 

@@ -21,7 +21,7 @@ cd electron-app
 npm install
 ```
 
-2. Make sure the Python transcription script (`transcribe.py`) is in the parent directory and all Python dependencies are installed.
+2. Make sure the Python bridge script (`electron_bridge.py`) is in the parent directory and all Python dependencies are installed.
 
 ## Running
 
@@ -72,7 +72,7 @@ electron-app/
 
 ## Notes
 
-- The Electron app calls the Python script (`transcribe.py`) in the parent directory
+- The Electron app calls the Python bridge script (`electron_bridge.py`) which uses the refactored transcription system
 - Output files (TXT, DOCX) are saved in the same directory as the input video
 - The UI shows real-time progress from the Python script output
 

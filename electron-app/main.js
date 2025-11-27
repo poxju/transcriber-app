@@ -99,20 +99,45 @@ ipcMain.handle('select-file', async () => {
 
 ipcMain.handle('transcribe-video', async (event, options) => {
   return new Promise((resolve, reject) => {
-    // Check if cloud transcription is requested
-    if (options.mode === 'google-cloud') {
-      const scriptPath = path.join(__dirname, '..', 'transcribe_google_cloud.py');
-      
-      // Verify script exists
-      if (!fs.existsSync(scriptPath)) {
-        reject({
-          success: false,
-          error: `Google Cloud transcription script not found at: ${scriptPath}`
-        });
-        return;
-      }
-      
-      // Get Google Cloud credentials path
+    const bridgeScript = path.join(__dirname, '..', 'electron_bridge.py');
+    
+    // Verify script exists
+    if (!fs.existsSync(bridgeScript)) {
+      reject({
+        success: false,
+        error: `Bridge script not found at: ${bridgeScript}`
+      });
+      return;
+    }
+    
+    // Determine mode: 'whisper', 'faster-whisper', or 'google-cloud'
+    let mode = options.mode;
+    
+    // Normalize old 'local' mode to 'whisper' for backward compatibility
+    if (mode === 'local') {
+      mode = 'whisper';
+    }
+    
+    // Default to whisper if mode is not set or invalid
+    if (!mode || !['whisper', 'faster-whisper', 'google-cloud'].includes(mode)) {
+      mode = 'whisper';
+    }
+    
+    // Prepare configuration
+    const config = {
+      videoPath: options.videoPath,
+      mode: mode,
+      outputDir: options.outputDir || null,
+      formats: options.formats || ['txt', 'docx'],
+      model: options.model || 'base',
+      fast: options.fast || false,
+      language: options.language && options.language !== 'auto' ? options.language : 'tr',
+      device: options.device || 'auto',
+      chunkDuration: options.chunkDuration || null,
+    };
+    
+    // Add mode-specific options
+    if (mode === 'google-cloud') {
       const credentialsPath = getGCCredentialsPath();
       if (!credentialsPath || !fs.existsSync(credentialsPath)) {
         reject({
@@ -121,66 +146,27 @@ ipcMain.handle('transcribe-video', async (event, options) => {
         });
         return;
       }
-      
-      const args = [scriptPath, options.videoPath, '--credentials', credentialsPath];
-      
-      // Add language if specified
-      if (options.language && options.language !== 'auto') {
-        args.push('--language', options.language);
+      config.credentials = credentialsPath;
+      config.speakerCount = options.speakerCount || 2;
+      // Convert language code format if needed
+      if (config.language && config.language.length === 2) {
+        config.language = `${config.language}-${config.language.toUpperCase()}`;
       }
-      
-      // Add speaker count for diarization (default to 2 if not specified)
-      const speakerCount = options.speakerCount || 2;
-      args.push('--speaker-count', speakerCount.toString());
-      
-      const pythonProcess = spawn('python3', args, {
-        cwd: path.dirname(scriptPath),
-        detached: false
-      });
-      
-      handleTranscriptionProcess(pythonProcess, event, options, resolve, reject);
-    } else {
-      // Local transcription (Whisper)
-      const scriptPath = path.join(__dirname, '..', 'transcribe.py');
-      
-      // Verify script exists
-      if (!fs.existsSync(scriptPath)) {
-        reject({
-          success: false,
-          error: `Python script not found at: ${scriptPath}`
-        });
-        return;
-      }
-      
-      const args = [scriptPath, options.videoPath];
-
-      // Add optional arguments
-      if (options.language && options.language !== 'auto') {
-        args.push('--language', options.language);
-      }
-      if (options.model && options.model !== 'base') {
-        args.push('--model', options.model);
-      }
-      if (options.local) {
-        args.push('--local');
-      }
-      if (options.fast) {
-        args.push('--fast');
-      }
-      if (options.chunkDuration) {
-        args.push('--chunk-duration', options.chunkDuration.toString());
-      }
-      if (options.hfToken) {
-        args.push('--hf-token', options.hfToken);
-      }
-
-      const pythonProcess = spawn('python3', args, {
-        cwd: path.dirname(scriptPath),
-        detached: false // Keep attached so we can kill it properly
-      });
-      
-      handleTranscriptionProcess(pythonProcess, event, options, resolve, reject);
+    } else if (mode === 'faster-whisper') {
+      config.computeType = options.computeType || 'auto';
     }
+    
+    // Spawn Python process with JSON input
+    const pythonProcess = spawn('python3', [bridgeScript], {
+      cwd: path.dirname(bridgeScript),
+      detached: false
+    });
+    
+    // Send configuration as JSON to stdin
+    pythonProcess.stdin.write(JSON.stringify(config));
+    pythonProcess.stdin.end();
+    
+    handleTranscriptionProcess(pythonProcess, event, options, resolve, reject);
   });
 });
 
@@ -191,16 +177,50 @@ function handleTranscriptionProcess(pythonProcess, event, options, resolve, reje
 
   let stdout = '';
   let stderr = '';
+  let resultJson = null;
 
   pythonProcess.stdout.on('data', (data) => {
-    stdout += data.toString();
-    // Send progress updates to renderer
-    event.sender.send('transcription-progress', data.toString());
+    const output = data.toString();
+    stdout += output;
+    
+    // Parse JSON lines for progress updates and results
+    const lines = output.split('\n').filter(l => l.trim());
+    for (const line of lines) {
+      try {
+        const parsed = JSON.parse(line.trim());
+        
+        // Handle progress updates
+        if (parsed.type === 'progress') {
+          event.sender.send('transcription-progress', parsed.message || '');
+        }
+        
+        // Handle final result
+        if (parsed.success !== undefined) {
+          resultJson = parsed;
+        }
+      } catch (e) {
+        // Not JSON, send as plain progress message
+        if (line.trim() && !line.includes('{')) {
+          event.sender.send('transcription-progress', line);
+        }
+      }
+    }
   });
 
   pythonProcess.stderr.on('data', (data) => {
-    stderr += data.toString();
-    event.sender.send('transcription-progress', data.toString());
+    const output = data.toString();
+    stderr += output;
+    
+    // Try to parse error JSON
+    try {
+      const parsed = JSON.parse(output.trim());
+      if (parsed.error) {
+        resultJson = parsed;
+      }
+    } catch (e) {
+      // Not JSON, send as plain error message
+      event.sender.send('transcription-progress', output);
+    }
   });
 
   pythonProcess.on('close', (code) => {
@@ -208,29 +228,96 @@ function handleTranscriptionProcess(pythonProcess, event, options, resolve, reje
     currentTranscriptionProcess = null;
     
     if (code === 0) {
-      // Find output files
-      const videoDir = path.dirname(options.videoPath);
-      const videoName = path.basename(options.videoPath, path.extname(options.videoPath));
-      const txtPath = path.join(videoDir, `${videoName}_transcription.txt`);
-      const docxPath = path.join(videoDir, `${videoName}_transcription.docx`);
+      // Try to use parsed JSON result if available
+      if (resultJson && resultJson.success) {
+        // Find output files
+        const videoDir = path.dirname(options.videoPath);
+        const videoName = path.basename(options.videoPath, path.extname(options.videoPath));
+        const txtPath = path.join(videoDir, `${videoName}_transcription.txt`);
+        const docxPath = path.join(videoDir, `${videoName}_transcription.docx`);
 
-      let transcriptionText = '';
-      if (fs.existsSync(txtPath)) {
-        transcriptionText = fs.readFileSync(txtPath, 'utf-8');
+        let transcriptionText = '';
+        if (fs.existsSync(txtPath)) {
+          transcriptionText = fs.readFileSync(txtPath, 'utf-8');
+        }
+
+        resolve({
+          success: true,
+          txtPath: fs.existsSync(txtPath) ? txtPath : null,
+          docxPath: fs.existsSync(docxPath) ? docxPath : null,
+          transcriptionText: transcriptionText,
+          output: stdout
+        });
+      } else {
+        // Fallback: try to parse result from stdout
+        try {
+          const lines = stdout.split('\n').filter(l => l.trim());
+          for (const line of lines) {
+            try {
+              const parsed = JSON.parse(line.trim());
+              if (parsed.success) {
+                const videoDir = path.dirname(options.videoPath);
+                const videoName = path.basename(options.videoPath, path.extname(options.videoPath));
+                const txtPath = path.join(videoDir, `${videoName}_transcription.txt`);
+                const docxPath = path.join(videoDir, `${videoName}_transcription.docx`);
+
+                let transcriptionText = '';
+                if (fs.existsSync(txtPath)) {
+                  transcriptionText = fs.readFileSync(txtPath, 'utf-8');
+                }
+
+                resolve({
+                  success: true,
+                  txtPath: fs.existsSync(txtPath) ? txtPath : null,
+                  docxPath: fs.existsSync(docxPath) ? docxPath : null,
+                  transcriptionText: transcriptionText,
+                  output: stdout
+                });
+                return;
+              }
+            } catch (e) {
+              // Continue parsing
+            }
+          }
+        } catch (e) {
+          // Fall through to error handling
+        }
+        
+        // If we get here, something went wrong
+        reject({
+          success: false,
+          error: 'Transcription completed but no result received',
+          stdout: stdout,
+          stderr: stderr
+        });
       }
-
-      resolve({
-        success: true,
-        txtPath: fs.existsSync(txtPath) ? txtPath : null,
-        docxPath: fs.existsSync(docxPath) ? docxPath : null,
-        transcriptionText: transcriptionText,
-        output: stdout
-      });
     } else {
+      // Process exited with error code
+      // Try to parse error from stderr or stdout
+      let errorMessage = stderr || stdout;
+      try {
+        const errorLines = (stderr || stdout).split('\n').filter(l => l.trim());
+        for (const line of errorLines) {
+          try {
+            const parsed = JSON.parse(line.trim());
+            if (parsed.error) {
+              errorMessage = parsed.error;
+              break;
+            }
+          } catch (e) {
+            // Continue parsing
+          }
+        }
+      } catch (e) {
+        // Use raw error message
+      }
+      
       reject({
         success: false,
-        error: stderr || stdout,
-        code: code
+        error: errorMessage || 'Transcription failed',
+        code: code,
+        stdout: stdout,
+        stderr: stderr
       });
     }
   });
@@ -303,13 +390,17 @@ import os
 from pathlib import Path
 import json
 
-models = ['base', 'small', 'medium', 'large']
+# Standard Whisper models
+whisper_models = ['base', 'small', 'medium', 'large']
+# Faster-whisper models (CTranslate2 format)
+faster_whisper_models = ['tiny', 'base', 'small', 'medium', 'large-v2', 'large-v3']
+
 downloaded = []
 
 # Check Whisper cache directory
 cache_dir = Path.home() / '.cache' / 'whisper'
 if cache_dir.exists():
-    for model in models:
+    for model in whisper_models:
         model_file = cache_dir / f'{model}.pt'
         if model_file.exists():
             size = os.path.getsize(model_file)
@@ -320,8 +411,35 @@ if cache_dir.exists():
                 size_str = f'{size_mb:.2f} MB'
             downloaded.append({
                 'name': model,
+                'type': 'whisper',
                 'size': size_str
             })
+
+# Check Faster-Whisper / CTranslate2 cache directory
+fw_cache_dir = Path.home() / '.cache' / 'huggingface' / 'hub'
+if fw_cache_dir.exists():
+    for model in faster_whisper_models:
+        # Check for various possible model directory patterns
+        for prefix in ['models--Systran--faster-whisper-', 'models--guillaumekln--faster-whisper-']:
+            model_dir = fw_cache_dir / f'{prefix}{model}'
+            if model_dir.exists():
+                # Calculate total size of model directory
+                total_size = 0
+                for root, dirs, files in os.walk(model_dir):
+                    for f in files:
+                        fp = os.path.join(root, f)
+                        total_size += os.path.getsize(fp)
+                size_mb = total_size / (1024 * 1024)
+                if size_mb > 1024:
+                    size_str = f'{size_mb / 1024:.2f} GB'
+                else:
+                    size_str = f'{size_mb:.2f} MB'
+                downloaded.append({
+                    'name': model,
+                    'type': 'faster-whisper',
+                    'size': size_str
+                })
+                break
 
 print(json.dumps(downloaded))
 `;
@@ -459,8 +577,25 @@ from pathlib import Path
 info = {
     'pythonVersion': sys.version.split()[0],
     'whisperCacheDir': str(Path.home() / '.cache' / 'whisper'),
-    'hfCacheDir': str(Path.home() / '.cache' / 'huggingface' / 'hub')
+    'hfCacheDir': str(Path.home() / '.cache' / 'huggingface' / 'hub'),
+    'gpuAvailable': False,
+    'gpuDevice': 'CPU only',
+    'gpuName': None
 }
+
+# Check for GPU availability
+try:
+    import torch
+    if torch.cuda.is_available():
+        info['gpuAvailable'] = True
+        info['gpuDevice'] = 'CUDA'
+        info['gpuName'] = torch.cuda.get_device_name(0)
+    elif hasattr(torch.backends, 'mps') and torch.backends.mps.is_available():
+        info['gpuAvailable'] = True
+        info['gpuDevice'] = 'MPS (Apple Silicon)'
+        info['gpuName'] = 'Apple Silicon GPU'
+except ImportError:
+    pass
 
 print(json.dumps(info))
 `;

@@ -21,6 +21,12 @@ build/
 *.swo
 *~
 
+# Notes
+notes/
+
+# Input files
+video.mp4
+
 # Output files
 *_transcription.txt
 *_transcription.docx

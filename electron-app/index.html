@@ -102,10 +102,15 @@
                 <label class="flex flex-col w-full">
                   <p class="text-gray-800 dark:text-white text-sm font-medium leading-normal pb-1.5">Transcription Mode</p>
                   <select id="transcriptionMode" class="form-select flex w-full min-w-0 flex-1 resize-none overflow-hidden rounded-lg text-gray-900 dark:text-white focus:outline-0 focus:ring-2 focus:ring-primary/50 border border-gray-300 dark:border-[#3b4354] bg-background-light dark:bg-[#1c1f27] focus:border-primary h-10 placeholder:text-gray-400 dark:placeholder:text-[#9da6b9] px-3 py-2 text-sm font-normal leading-normal">
-                    <option value="local">Local (Whisper)</option>
+                    <option value="whisper">Whisper</option>
+                    <option value="faster-whisper">Faster-Whisper ⚡</option>
                     <option value="google-cloud">Google Cloud</option>
                   </select>
                 </label>
+                
+                <p id="fasterWhisperNote" class="hidden text-xs text-green-600 dark:text-green-400 -mt-2 px-1">
+                  ⚡ Up to 4x faster with lower memory usage
+                </p>
 
                 <label class="flex flex-col w-full">
                   <p class="text-gray-800 dark:text-white text-sm font-medium leading-normal pb-1.5">Transcription Language</p>
@@ -159,6 +164,17 @@
                     </div>
                   </div>
                 </div>
+
+                <label class="flex flex-col w-full">
+                  <p class="text-gray-800 dark:text-white text-sm font-medium leading-normal pb-1.5">Device</p>
+                  <select id="deviceSelect" class="form-select flex w-full min-w-0 flex-1 resize-none overflow-hidden rounded-lg text-gray-900 dark:text-white focus:outline-0 focus:ring-2 focus:ring-primary/50 border border-gray-300 dark:border-[#3b4354] bg-background-light dark:bg-[#1c1f27] focus:border-primary h-10 placeholder:text-gray-400 dark:placeholder:text-[#9da6b9] px-3 py-2 text-sm font-normal leading-normal">
+                    <option value="auto">Auto-detect</option>
+                    <option value="cpu">CPU</option>
+                    <option value="cuda">CUDA (NVIDIA GPU)</option>
+                    <option value="mps">MPS (Apple Silicon)</option>
+                  </select>
+                  <p class="text-xs text-gray-500 dark:text-gray-400 mt-1">GPU acceleration speeds up both transcription and diarization</p>
+                </label>
 
                 <label class="flex items-center gap-2 cursor-pointer">
                   <input id="fastMode" type="checkbox" class="form-checkbox h-4 w-4 rounded text-primary bg-gray-200 dark:bg-[#3b4354] border-gray-300 dark:border-[#3b4354] focus:ring-primary/50"/>
@@ -529,6 +545,13 @@
               <div class="flex items-center justify-between p-2 bg-white dark:bg-background-dark rounded-lg">
                 <span class="text-sm text-gray-600 dark:text-gray-400">Python Version</span>
                 <span id="pythonVersion" class="text-sm font-medium text-gray-900 dark:text-white">-</span>
+              </div>
+              <div class="flex items-center justify-between p-2 bg-white dark:bg-background-dark rounded-lg">
+                <div class="flex items-center gap-2">
+                  <span class="text-sm text-gray-600 dark:text-gray-400">GPU Acceleration</span>
+                  <span id="gpuStatus" class="text-xs px-2 py-0.5 rounded bg-gray-100 dark:bg-gray-800 text-gray-600 dark:text-gray-400">Checking...</span>
+                </div>
+                <span id="gpuDevice" class="text-sm font-medium text-gray-900 dark:text-white">-</span>
               </div>
               <div class="flex items-center justify-between p-2 bg-white dark:bg-background-dark rounded-lg">
                 <span class="text-sm text-gray-600 dark:text-gray-400">Whisper Cache Directory</span>

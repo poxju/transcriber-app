@@ -9,9 +9,9 @@ if [ ! -d "node_modules" ]; then
     npm install
 fi
 
-# Check if Python script exists
-if [ ! -f "../transcribe.py" ]; then
-    echo "Error: transcribe.py not found in parent directory"
+# Check if Python bridge script exists
+if [ ! -f "../electron_bridge.py" ]; then
+    echo "Error: electron_bridge.py not found in parent directory"
     exit 1
 fi
 

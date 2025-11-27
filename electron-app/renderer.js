@@ -36,6 +36,7 @@ const elements = {
   speakerCount: document.getElementById('speakerCount'),
   speakerIncrement: document.getElementById('speakerIncrement'),
   speakerDecrement: document.getElementById('speakerDecrement'),
+  deviceSelect: document.getElementById('deviceSelect'),
   fastMode: document.getElementById('fastMode'),
   chunkDuration: document.getElementById('chunkDuration'),
   speakerNamesContainer: document.getElementById('speakerNamesContainer'),
@@ -60,6 +61,7 @@ const elements = {
   hfTokenHelpBtn: document.getElementById('hfTokenHelpBtn'),
   hfTokenHelp: document.getElementById('hfTokenHelp'),
   transcriptionMode: document.getElementById('transcriptionMode'),
+  fasterWhisperNote: document.getElementById('fasterWhisperNote'),
   gcCredentialsFile: document.getElementById('gcCredentialsFile'),
   gcCredentialsPath: document.getElementById('gcCredentialsPath'),
   selectGCCredentialsBtn: document.getElementById('selectGCCredentialsBtn'),
@@ -762,7 +764,13 @@ elements.transcribeBtn.addEventListener('click', async () => {
   elements.transcriptionText.textContent = 'Starting transcription...';
   elements.transcriptionText.className = 'text-gray-900 dark:text-white whitespace-pre-wrap leading-relaxed text-2xl font-bold text-center w-full';
   
-  const transcriptionMode = elements.transcriptionMode ? elements.transcriptionMode.value : 'local';
+  // Get transcription mode: 'whisper', 'faster-whisper', or 'google-cloud'
+  let transcriptionMode = elements.transcriptionMode ? elements.transcriptionMode.value : 'whisper';
+  
+  // Normalize old 'local' mode to 'whisper' for backward compatibility
+  if (transcriptionMode === 'local') {
+    transcriptionMode = 'whisper';
+  }
   
   // Convert language code for Google Cloud (e.g., 'tr' -> 'tr-TR')
   let language = elements.languageSelect.value;
@@ -788,12 +796,14 @@ elements.transcribeBtn.addEventListener('click', async () => {
   const options = {
     videoPath: state.selectedFile,
     language: language,
-    mode: transcriptionMode,
+    mode: transcriptionMode, // 'whisper', 'faster-whisper', or 'google-cloud'
     model: elements.modelSelect.value,
+    device: elements.deviceSelect ? elements.deviceSelect.value : 'auto',
     local: elements.diarizationSelect.value === 'local',
     fast: elements.fastMode.checked,
     chunkDuration: elements.chunkDuration.value ? parseFloat(elements.chunkDuration.value) : null,
-    speakerCount: elements.speakerCount ? parseInt(elements.speakerCount.value) : 2
+    speakerCount: elements.speakerCount ? parseInt(elements.speakerCount.value) : 2,
+    computeType: elements.computeTypeSelect ? elements.computeTypeSelect.value : 'auto'
   };
   
   // Listen for progress updates - update progress bar and ETA
@@ -1865,17 +1875,33 @@ function displayWhisperModels(modelsInfo) {
   }
 
   const modelSizes = {
+    'tiny': '~75 MB',
     'base': '~140 MB',
     'small': '~460 MB',
     'medium': '~1.5 GB',
-    'large': '~3 GB'
+    'large': '~3 GB',
+    'large-v2': '~3 GB',
+    'large-v3': '~3 GB'
   };
 
   const modelDescriptions = {
+    'tiny': 'Fastest, lower accuracy',
     'base': 'Fast, good accuracy',
     'small': 'Better accuracy',
     'medium': 'Best balance',
-    'large': 'Best accuracy, slowest'
+    'large': 'Best accuracy, slowest',
+    'large-v2': 'Great accuracy (v2)',
+    'large-v3': 'Best accuracy (v3)'
+  };
+  
+  const typeColors = {
+    'whisper': 'bg-blue-100 dark:bg-blue-900/30 text-blue-700 dark:text-blue-400',
+    'faster-whisper': 'bg-green-100 dark:bg-green-900/30 text-green-700 dark:text-green-400'
+  };
+  
+  const typeLabels = {
+    'whisper': 'Whisper',
+    'faster-whisper': 'Faster ⚡'
   };
 
   elements.whisperModelsList.innerHTML = modelsInfo.map(model => `
@@ -1885,7 +1911,7 @@ function displayWhisperModels(modelsInfo) {
         <div class="flex-1">
           <div class="flex items-center gap-2">
             <span class="text-sm font-medium text-gray-900 dark:text-white">${model.name.toUpperCase()}</span>
-            <span class="text-xs px-2 py-0.5 bg-green-100 dark:bg-green-900/30 text-green-700 dark:text-green-400 rounded">Downloaded</span>
+            <span class="text-xs px-2 py-0.5 ${typeColors[model.type] || typeColors['whisper']} rounded">${typeLabels[model.type] || 'Whisper'}</span>
           </div>
           <div class="text-xs text-gray-500 dark:text-gray-400 mt-1">${modelDescriptions[model.name] || 'Unknown'}</div>
         </div>
@@ -1895,7 +1921,7 @@ function displayWhisperModels(modelsInfo) {
           <div class="text-xs font-medium text-gray-900 dark:text-white">${model.size || 'Unknown'}</div>
           <div class="text-xs text-gray-500 dark:text-gray-400">${modelSizes[model.name] || ''}</div>
         </div>
-        <button class="deleteModelBtn flex items-center justify-center w-8 h-8 rounded-lg hover:bg-red-100 dark:hover:bg-red-900/30 text-red-600 dark:text-red-400 transition-colors" data-model="${model.name}" title="Delete model">
+        <button class="deleteModelBtn flex items-center justify-center w-8 h-8 rounded-lg hover:bg-red-100 dark:hover:bg-red-900/30 text-red-600 dark:text-red-400 transition-colors" data-model="${model.name}" data-type="${model.type || 'whisper'}" title="Delete model">
           <span class="material-symbols-outlined" style="font-size: 18px;">delete</span>
         </button>
       </div>
@@ -1969,6 +1995,22 @@ function displaySystemInfo(info) {
   if (info.hfCacheDir) {
     elements.hfCacheDir.textContent = info.hfCacheDir;
   }
+  
+  // Display GPU info
+  const gpuStatus = document.getElementById('gpuStatus');
+  const gpuDevice = document.getElementById('gpuDevice');
+  
+  if (gpuStatus && gpuDevice) {
+    if (info.gpuAvailable) {
+      gpuStatus.textContent = 'Available';
+      gpuStatus.className = 'text-xs px-2 py-0.5 rounded bg-green-100 dark:bg-green-900/30 text-green-700 dark:text-green-400';
+      gpuDevice.textContent = info.gpuName || info.gpuDevice || 'GPU';
+    } else {
+      gpuStatus.textContent = 'Not Available';
+      gpuStatus.className = 'text-xs px-2 py-0.5 rounded bg-gray-100 dark:bg-gray-800 text-gray-600 dark:text-gray-400';
+      gpuDevice.textContent = 'CPU only';
+    }
+  }
 }
 
 // Hugging Face Token management
@@ -2030,21 +2072,67 @@ if (elements.saveHFTokenBtn && elements.hfTokenInput) {
       const modelSelectLabel = elements.modelSelect ? elements.modelSelect.closest('label') : null;
       const diarizationSelectLabel = elements.diarizationSelect ? elements.diarizationSelect.closest('label') : null;
       const speakerCountDiv = elements.speakerCount ? elements.speakerCount.closest('.flex.items-center.justify-between') : null;
+      const deviceSelectLabel = elements.deviceSelect ? elements.deviceSelect.closest('label') : null;
       const fastModeLabel = elements.fastMode ? elements.fastMode.closest('label') : null;
       const chunkDurationLabel = elements.chunkDuration ? elements.chunkDuration.closest('label') : null;
+      
+      // Show/hide faster-whisper note
+      if (elements.fasterWhisperNote) {
+        if (mode === 'faster-whisper') {
+          elements.fasterWhisperNote.classList.remove('hidden');
+        } else {
+          elements.fasterWhisperNote.classList.add('hidden');
+        }
+      }
+      
+      // Update model options based on backend
+      if (elements.modelSelect) {
+        const currentModel = elements.modelSelect.value;
+        
+        if (mode === 'faster-whisper') {
+          // Faster-whisper has additional models
+          elements.modelSelect.innerHTML = `
+            <option value="tiny">Tiny (Fastest, Lower Accuracy)</option>
+            <option value="base">Base (Fast, Good Accuracy)</option>
+            <option value="small">Small (Better Accuracy)</option>
+            <option value="medium">Medium (Best Balance)</option>
+            <option value="large-v2">Large v2 (Great Accuracy)</option>
+            <option value="large-v3">Large v3 (Best Accuracy)</option>
+          `;
+        } else if (mode === 'whisper') {
+          // Standard Whisper models
+          elements.modelSelect.innerHTML = `
+            <option value="base">Base (Fast, Good Accuracy)</option>
+            <option value="small">Small (Better Accuracy)</option>
+            <option value="medium">Medium (Best Balance)</option>
+            <option value="large">Large (Best Accuracy, Slowest)</option>
+          `;
+        }
+        
+        // Try to restore previous selection or default to base
+        const options = Array.from(elements.modelSelect.options).map(o => o.value);
+        if (options.includes(currentModel)) {
+          elements.modelSelect.value = currentModel;
+        } else if (options.includes('base')) {
+          elements.modelSelect.value = 'base';
+        }
+      }
       
       if (mode === 'google-cloud') {
         // Hide local-only options for Google Cloud
         if (modelSelectLabel) modelSelectLabel.style.display = 'none';
         if (diarizationSelectLabel) diarizationSelectLabel.style.display = 'none';
         if (speakerCountDiv) speakerCountDiv.style.display = 'none';
+        if (deviceSelectLabel) deviceSelectLabel.style.display = 'none';
         if (fastModeLabel) fastModeLabel.style.display = 'none';
         if (chunkDurationLabel) chunkDurationLabel.style.display = 'none';
+        if (elements.fasterWhisperNote) elements.fasterWhisperNote.classList.add('hidden');
       } else {
-        // Show all options for local mode
+        // Show all options for whisper or faster-whisper modes
         if (modelSelectLabel) modelSelectLabel.style.display = 'flex';
         if (diarizationSelectLabel) diarizationSelectLabel.style.display = 'flex';
         if (speakerCountDiv) speakerCountDiv.style.display = 'flex';
+        if (deviceSelectLabel) deviceSelectLabel.style.display = 'flex';
         if (fastModeLabel) fastModeLabel.style.display = 'flex';
         if (chunkDurationLabel) chunkDurationLabel.style.display = 'flex';
       }
